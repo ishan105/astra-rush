@@ -2,11 +2,13 @@
 
 ## 1. GitHub Secrets Needed for Signed Release `.aab`
 In your GitHub repo → **Settings → Secrets and variables → Actions**, add:
-- `ADMOB_ANDROID_APP_ID`: Your real AdMob App ID (`ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY`)
-- `VITE_ADMOB_REWARDED_ID`: Your real AdMob Rewarded Ad Unit ID
-- `VITE_ADMOB_INTERSTITIAL_ID`: Your real AdMob Interstitial Ad Unit ID
+- `ADMOB_ANDROID_APP_ID`: `ca-app-pub-9149189391335264~4911511208` *(already wired into `AndroidManifest.xml`)*
+- `VITE_ADMOB_REWARDED_ID`: `ca-app-pub-9149189391335264/8945949978`
+- `VITE_ADMOB_INTERSTITIAL_ID`: `ca-app-pub-9149189391335264/3909245710`
 - `ANDROID_KEYSTORE_BASE64`: Base64 of your upload keystore (`keytool -genkey -v -keystore release.keystore -alias astrarush -keyalg RSA -keysize 2048 -validity 10000`)
 - `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`astrarush`), `ANDROID_KEY_PASSWORD`
+
+Also host `public/app-ads.txt` (`google.com, pub-9149189391335264, DIRECT, f08c47fec0942fa0`) at the root of your developer website domain once you publish.
 
 Then trigger **Actions → Build Signed Release AAB (Google Play)** and upload `app-release.aab` to Play Console.
 
