@@ -6,6 +6,7 @@ import { Capacitor } from "@capacitor/core";
 import { rewardedAds } from "./ads";
 import * as sfx from "./audio";
 import { billing } from "./billing";
+import { cgGameplayStart, cgGameplayStop, cgHappytime, isCrazyGamesHosted } from "./crazygames";
 import { AstraRushEngine } from "./engine";
 import { setHapticsMuted } from "./haptics";
 import { Renderer } from "./renderer";
@@ -32,10 +33,28 @@ const meta = loadMeta();
 sfx.setMuted(meta.muted);
 setHapticsMuted(meta.muted);
 rewardedAds.setNoAds(meta.noAds);
-void rewardedAds.init();
 
 const engine = new AstraRushEngine(meta);
 const renderer = new Renderer(canvas);
+
+/** true while a CrazyGames video ad is on screen: audio muted + main loop frozen. */
+let webAdActive = false;
+
+// CrazyGames QA: mute all game audio and pause the loop during web video ads.
+rewardedAds.setAdAudioHooks({
+  onAdStart: () => {
+    webAdActive = true;
+    sfx.setMuted(true);
+    releaseInput();
+    cgGameplayStop();
+  },
+  onAdEnd: () => {
+    webAdActive = false;
+    sfx.setMuted(meta.muted);
+    lastT = performance.now();
+    if (engine.phase === "playing") cgGameplayStart();
+  },
+});
 
 let adBusy = false;
 let bankedThisRun = 0;
@@ -83,6 +102,7 @@ async function startRun(doubleSena: boolean): Promise<void> {
   engine.startRun(doubleSena);
   lastPhase = engine.phase;
   ui.hideOverlays();
+  cgGameplayStart();
 }
 
 /** Leaving a result screen: count the run, maybe show a paced interstitial, then continue. */
@@ -102,6 +122,7 @@ async function afterRunEnd(next: () => void): Promise<void> {
 }
 
 function goToMenu(): void {
+  cgGameplayStop();
   bankRunCoins();
   engine.toMenu();
   lastPhase = engine.phase;
@@ -212,7 +233,7 @@ function setShopBusy(busy: boolean): void {
 }
 
 function openShop(): void {
-  if (adBusy || engine.phase !== "menu") return;
+  if (adBusy || engine.phase !== "menu" || isCrazyGamesHosted()) return;
   sfx.unlockAudio();
   ui.showShop(meta, billing.getPrices());
   void billing.fetchLocalizedPrices().then((prices) => {
@@ -291,6 +312,8 @@ async function restoreAll(silent: boolean): Promise<void> {
 }
 
 function onVictory(): void {
+  cgGameplayStop();
+  cgHappytime();
   const cleared = engine.stage;
   const bossName = bossNameFor(cleared);
   bankRunCoins();
@@ -306,6 +329,7 @@ function onVictory(): void {
 }
 
 function onDefeat(): void {
+  cgGameplayStop();
   bankRunCoins();
   runEndPending = true;
   ui.showDefeat(engine.stage, engine.progress, !engine.reviveUsed, engine.getActiveBossStatus());
@@ -357,6 +381,7 @@ const ui = new GameUI(host, canvas, {
       runEndPending = false;
       lastPhase = engine.phase;
       ui.hideOverlays();
+      cgGameplayStart();
     });
   },
   onRetry: () => {
@@ -398,6 +423,18 @@ const ui = new GameUI(host, canvas, {
 ui.setMuted(meta.muted);
 ui.setPro(meta.noAds);
 ui.showMenu(meta);
+
+// Native: AdMob UMP + init. Web: CrazyGames SDK init.
+// CrazyGames forbids external IAP, so on web the 🛒 SHOP stays hidden until we know
+// we're NOT hosted on crazygames.com (it reappears on localhost / itch.io).
+if (Capacitor.isNativePlatform()) {
+  void rewardedAds.init();
+} else {
+  ui.setShopAvailable(false);
+  void rewardedAds.init().then(() => {
+    ui.setShopAvailable(!isCrazyGamesHosted());
+  });
+}
 
 // Keep entitlements in sync with Google Play on every native launch (silent).
 if (billing.isNative) {
@@ -497,7 +534,7 @@ if (Capacitor.isNativePlatform()) {
 let lastT = performance.now();
 
 function frame(now: number): void {
-  if (appPaused) {
+  if (appPaused || webAdActive) {
     lastT = now;
     requestAnimationFrame(frame);
     return;

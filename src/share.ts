@@ -402,7 +402,7 @@ function drawCta(c: CanvasRenderingContext2D, y: number): void {
 }
 
 function drawWatermark(c: CanvasRenderingContext2D, y: number): void {
-  const label = "ASTRA RUSH · GOOGLE PLAY";
+  const label = Capacitor.isNativePlatform() ? "ASTRA RUSH · GOOGLE PLAY" : "ASTRA RUSH · PLAY FREE";
   const ph = 50;
   const icon = 18; // play-triangle size
   const gap = 14;

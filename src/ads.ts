@@ -1,8 +1,16 @@
 // Rewarded-ad service:
 // - On native Android/iOS (Capacitor): uses @capacitor-community/admob with official Google Test Ad Unit IDs.
-// - On Web: shows a clean 1.2s simulated rewarded-ad modal for local testing.
+// - On CrazyGames (web portal): uses CrazyGames SDK v3 midgame / rewarded video ads.
+// - On plain Web (localhost / itch.io): shows a clean 1.2s simulated rewarded-ad modal for testing.
 import { Capacitor } from "@capacitor/core";
 import { AdMob, AdmobConsentStatus, RewardAdPluginEvents, type AdOptions } from "@capacitor-community/admob";
+import { cgRequestAd, initCrazyGames, isCrazyGamesEnv } from "./crazygames";
+
+/** Called around web-portal video ads so the game can mute audio and pause its loop. */
+export interface AdAudioHooks {
+  onAdStart?: () => void;
+  onAdEnd?: () => void;
+}
 
 // Production IDs come from .env (VITE_ADMOB_*). Fallbacks are Google's official Android test units.
 const REWARDED_ID: string = import.meta.env.VITE_ADMOB_REWARDED_ID || "ca-app-pub-3940256099942544/5224354917";
@@ -56,6 +64,7 @@ export class RewardedAdService {
   private lastInterstitialAt = 0;
   private lastRewardedAt = 0;
   private noAds = false;
+  private audioHooks: AdAudioHooks = {};
 
   get isShowing(): boolean {
     return this.busy;
@@ -70,11 +79,28 @@ export class RewardedAdService {
     return this.noAds;
   }
 
-  /** Warm up consent + SDK at app start (native only). Never throws. */
-  init(): Promise<void> {
-    if (!Capacitor.isNativePlatform() || this.noAds) return Promise.resolve();
-    return this.ensureNativeInit().catch((err) => {
+  /** Mute/pause hooks fired around CrazyGames video ads (mandatory for CrazyGames QA). */
+  setAdAudioHooks(hooks: AdAudioHooks): void {
+    this.audioHooks = hooks;
+  }
+
+  /** Warm up consent + SDK at app start. Native: AdMob UMP + init. Web: CrazyGames SDK. Never throws. */
+  async init(): Promise<void> {
+    if (!Capacitor.isNativePlatform()) {
+      // Always init on web (even with noAds) — gameplayStart/Stop & happytime still need the SDK.
+      await initCrazyGames();
+      return;
+    }
+    if (this.noAds) return;
+    await this.ensureNativeInit().catch((err: unknown) => {
       console.warn("AdMob init failed:", err);
+    });
+  }
+
+  private showCrazyGamesAd(type: "midgame" | "rewarded"): Promise<boolean> {
+    return cgRequestAd(type, {
+      onStart: () => this.audioHooks.onAdStart?.(),
+      onEnd: () => this.audioHooks.onAdEnd?.(),
     });
   }
 
@@ -106,6 +132,11 @@ export class RewardedAdService {
       if (Capacitor.isNativePlatform()) {
         return await this.showNativeRewarded();
       }
+      // Make sure the async CrazyGames script had its chance before falling back to the mock.
+      await initCrazyGames();
+      if (isCrazyGamesEnv()) {
+        return await this.showCrazyGamesAd("rewarded");
+      }
       return await this.showWebMock(label);
     } finally {
       this.lastRewardedAt = Date.now();
@@ -120,8 +151,9 @@ export class RewardedAdService {
 
   /** Shows a paced interstitial if eligible. Resolves true only if one was shown. */
   async maybeShowInterstitial(): Promise<boolean> {
-    if (this.noAds) return false;
-    if (!Capacitor.isNativePlatform() || this.busy) return false;
+    if (this.noAds || this.busy) return false;
+    const native = Capacitor.isNativePlatform();
+    if (!native && !isCrazyGamesEnv()) return false;
     const n = this.runsFinished;
     if (n < INTERSTITIAL_EVERY_N_RUNS || n % INTERSTITIAL_EVERY_N_RUNS !== 0) return false;
     if (n === this.lastInterstitialRun) return false;
@@ -132,13 +164,18 @@ export class RewardedAdService {
     this.busy = true;
     this.lastInterstitialRun = n;
     try {
+      if (!native) {
+        const shown = await this.showCrazyGamesAd("midgame");
+        if (shown) this.lastInterstitialAt = Date.now();
+        return shown;
+      }
       await this.ensureNativeInit();
       await AdMob.prepareInterstitial({ adId: INTERSTITIAL_ID, isTesting: IS_TESTING });
       await AdMob.showInterstitial();
       this.lastInterstitialAt = Date.now();
       return true;
     } catch (err) {
-      console.warn("AdMob interstitial unavailable:", err);
+      console.warn("Interstitial unavailable:", err);
       return false;
     } finally {
       this.busy = false;

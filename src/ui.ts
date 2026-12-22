@@ -242,6 +242,7 @@ export class GameUI {
 
   private readonly proChip: HTMLDivElement;
   private readonly menuPro: HTMLDivElement;
+  private readonly shopBtn: HTMLButtonElement;
   private readonly shop: HTMLDivElement;
   private readonly shopStatus: HTMLDivElement;
   private readonly restoreBtn: HTMLButtonElement;
@@ -330,12 +331,12 @@ export class GameUI {
     this.doubleBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.doubleBtn.addEventListener("click", () => h.onPlay(true));
     const hint = el("div", "ar-hint", "Drag / ← → to steer • Shoot gates to power them up");
-    const shopBtn = el("button", "ar-shop-btn", "🛒 SHOP");
-    shopBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
-    shopBtn.addEventListener("click", () => h.onOpenShop());
+    this.shopBtn = el("button", "ar-shop-btn", "🛒 SHOP");
+    this.shopBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.shopBtn.addEventListener("click", () => h.onOpenShop());
     this.menuPro = el("div", "ar-chip ar-pro ar-menu-pro", "👑 PRO");
     this.menu.append(
-      shopBtn,
+      this.shopBtn,
       this.menuPro,
       title,
       sub,
@@ -565,6 +566,12 @@ export class GameUI {
   }
 
   // ── Shop ──────────────────────────────────────────────────
+
+  /** Hide the 🛒 SHOP entry point where external IAP is not allowed (CrazyGames). */
+  setShopAvailable(available: boolean): void {
+    this.shopBtn.style.display = available ? "" : "none";
+    if (!available) this.hideShop();
+  }
 
   get isShopOpen(): boolean {
     return this.shop.classList.contains("show");
