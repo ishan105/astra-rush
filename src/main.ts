@@ -1,9 +1,12 @@
 // ─────────────────────────────────────────────────────────────
 // ASTRA RUSH — bootstrap, input, game-flow glue
 // ─────────────────────────────────────────────────────────────
+import { App } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
 import { rewardedAds } from "./ads";
 import * as sfx from "./audio";
 import { AstraRushEngine } from "./engine";
+import { setHapticsMuted } from "./haptics";
 import { Renderer } from "./renderer";
 import { prepareScoreCard, shareScoreCard, type ShareStats } from "./share";
 import { loadMeta, saveMeta, selectSkin, tryPurchaseSkin, tryPurchaseUpgrade, unlockSkin } from "./storage";
@@ -17,6 +20,8 @@ const host: HTMLElement = canvas.parentElement ?? document.body;
 
 const meta = loadMeta();
 sfx.setMuted(meta.muted);
+setHapticsMuted(meta.muted);
+void rewardedAds.init();
 
 const engine = new AstraRushEngine(meta);
 const renderer = new Renderer(canvas);
@@ -27,6 +32,9 @@ let victoryBase = 0;
 let victoryTripled = false;
 let lastPhase: GamePhase = engine.phase;
 let shareBusy = false;
+/** true from victory/defeat until the player leaves the result screen */
+let runEndPending = false;
+let appPaused = false;
 
 // ── Flow helpers ────────────────────────────────────────────
 
@@ -64,6 +72,22 @@ async function startRun(doubleSena: boolean): Promise<void> {
   engine.startRun(doubleSena);
   lastPhase = engine.phase;
   ui.hideOverlays();
+}
+
+/** Leaving a result screen: count the run, maybe show a paced interstitial, then continue. */
+async function afterRunEnd(next: () => void): Promise<void> {
+  if (adBusy) return;
+  if (runEndPending) {
+    runEndPending = false;
+    rewardedAds.recordRunEnd();
+  }
+  adBusy = true;
+  try {
+    await rewardedAds.maybeShowInterstitial();
+  } finally {
+    adBusy = false;
+  }
+  next();
 }
 
 function goToMenu(): void {
@@ -141,13 +165,15 @@ function onVictory(): void {
   victoryTripled = false;
   meta.stage = Math.max(meta.stage, cleared + 1);
   saveMeta(meta);
+  runEndPending = true;
   ui.showVictory(cleared, bossName, victoryBase);
   prepareScoreCard(shareStats(true));
 }
 
 function onDefeat(): void {
   bankRunCoins();
-  ui.showDefeat(engine.stage, engine.progress, !engine.reviveUsed);
+  runEndPending = true;
+  ui.showDefeat(engine.stage, engine.progress, !engine.reviveUsed, engine.getActiveBossStatus());
   prepareScoreCard(shareStats(false));
 }
 
@@ -174,7 +200,7 @@ const ui = new GameUI(host, canvas, {
     ui.refreshMenu(meta);
   },
   onNextStage: () => {
-    goToMenu();
+    void afterRunEnd(goToMenu);
   },
   onTripleCoins: () => {
     if (victoryTripled) return;
@@ -193,20 +219,24 @@ const ui = new GameUI(host, canvas, {
     void runAd("SANJEEVANI REVIVE").then((ok) => {
       if (!ok || engine.phase !== "defeat") return;
       engine.reviveWithSanjeevani();
+      runEndPending = false;
       lastPhase = engine.phase;
       ui.hideOverlays();
     });
   },
   onRetry: () => {
     bankRunCoins();
-    void startRun(false);
+    void afterRunEnd(() => {
+      void startRun(false);
+    });
   },
   onMenu: () => {
-    goToMenu();
+    void afterRunEnd(goToMenu);
   },
   onToggleSound: () => {
     meta.muted = !meta.muted;
     sfx.setMuted(meta.muted);
+    setHapticsMuted(meta.muted);
     if (!meta.muted) sfx.unlockAudio();
     ui.setMuted(meta.muted);
     saveMeta(meta);
@@ -270,11 +300,44 @@ window.addEventListener("keyup", (ev) => {
 });
 window.addEventListener("blur", () => keys.clear());
 
+// ── Native app lifecycle (Capacitor App plugin) ─────────────
+
+function releaseInput(): void {
+  keys.clear();
+  dragging = false;
+  activePointer = -1;
+}
+
+void App.addListener("appStateChange", ({ isActive }) => {
+  appPaused = !isActive;
+  if (appPaused) releaseInput();
+  else lastT = performance.now();
+}).catch(() => undefined);
+
+if (Capacitor.isNativePlatform()) {
+  void App.addListener("backButton", () => {
+    if (adBusy || rewardedAds.isShowing) return;
+    if (engine.phase === "playing") {
+      releaseInput();
+      goToMenu();
+    } else if (engine.phase === "menu") {
+      void App.exitApp();
+    } else {
+      void afterRunEnd(goToMenu);
+    }
+  }).catch(() => undefined);
+}
+
 // ── Main loop ───────────────────────────────────────────────
 
 let lastT = performance.now();
 
 function frame(now: number): void {
+  if (appPaused) {
+    lastT = now;
+    requestAnimationFrame(frame);
+    return;
+  }
   const dt = Math.min(0.05, Math.max(0, (now - lastT) / 1000));
   lastT = now;
 

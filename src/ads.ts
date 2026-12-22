@@ -2,11 +2,17 @@
 // - On native Android/iOS (Capacitor): uses @capacitor-community/admob with official Google Test Ad Unit IDs.
 // - On Web: shows a clean 1.2s simulated rewarded-ad modal for local testing.
 import { Capacitor } from "@capacitor/core";
-import { AdMob, RewardAdPluginEvents, type AdOptions } from "@capacitor-community/admob";
+import { AdMob, AdmobConsentStatus, RewardAdPluginEvents, type AdOptions } from "@capacitor-community/admob";
 
-// Official Google AdMob Android Test Rewarded Ad Unit ID.
-// Replace with your production AdMob Rewarded Unit ID ONLY when publishing to Play Store.
-const ANDROID_TEST_REWARDED_ID = "ca-app-pub-3940256099942544/5224354917";
+// Production IDs come from .env (VITE_ADMOB_*). Fallbacks are Google's official Android test units.
+const REWARDED_ID: string = import.meta.env.VITE_ADMOB_REWARDED_ID || "ca-app-pub-3940256099942544/5224354917";
+const INTERSTITIAL_ID: string = import.meta.env.VITE_ADMOB_INTERSTITIAL_ID || "ca-app-pub-3940256099942544/1033173712";
+const IS_TESTING = import.meta.env.VITE_ADMOB_TESTING !== "false";
+
+/** Interstitial pacing rules. */
+const INTERSTITIAL_EVERY_N_RUNS = 3;
+const INTERSTITIAL_MIN_GAP_MS = 60_000;
+const REWARDED_TO_INTERSTITIAL_GAP_MS = 20_000;
 
 const AD_DURATION_MS = 1200;
 const STYLE_ID = "ar-ad-style";
@@ -45,16 +51,36 @@ function injectStyle(): void {
 export class RewardedAdService {
   private busy = false;
   private nativeInitPromise: Promise<void> | null = null;
+  private runsFinished = 0;
+  private lastInterstitialRun = 0;
+  private lastInterstitialAt = 0;
+  private lastRewardedAt = 0;
 
   get isShowing(): boolean {
     return this.busy;
   }
 
-  private async ensureNativeInit(): Promise<void> {
+  /** Warm up consent + SDK at app start (native only). Never throws. */
+  init(): Promise<void> {
+    if (!Capacitor.isNativePlatform()) return Promise.resolve();
+    return this.ensureNativeInit().catch((err) => {
+      console.warn("AdMob init failed:", err);
+    });
+  }
+
+  private ensureNativeInit(): Promise<void> {
     if (!this.nativeInitPromise) {
-      this.nativeInitPromise = AdMob.initialize({
-        initializeForTesting: true,
-      }).catch((err) => {
+      this.nativeInitPromise = (async (): Promise<void> => {
+        try {
+          const consentInfo = await AdMob.requestConsentInfo();
+          if (consentInfo.isConsentFormAvailable && consentInfo.status === AdmobConsentStatus.REQUIRED) {
+            await AdMob.showConsentForm();
+          }
+        } catch (err) {
+          console.warn("AdMob consent flow failed:", err);
+        }
+        await AdMob.initialize({ initializeForTesting: IS_TESTING });
+      })().catch((err: unknown) => {
         this.nativeInitPromise = null;
         throw err;
       });
@@ -71,6 +97,38 @@ export class RewardedAdService {
       }
       return await this.showWebMock(label);
     } finally {
+      this.lastRewardedAt = Date.now();
+      this.busy = false;
+    }
+  }
+
+  /** Call once per completed or failed run. */
+  recordRunEnd(): void {
+    this.runsFinished++;
+  }
+
+  /** Shows a paced interstitial if eligible. Resolves true only if one was shown. */
+  async maybeShowInterstitial(): Promise<boolean> {
+    if (!Capacitor.isNativePlatform() || this.busy) return false;
+    const n = this.runsFinished;
+    if (n < INTERSTITIAL_EVERY_N_RUNS || n % INTERSTITIAL_EVERY_N_RUNS !== 0) return false;
+    if (n === this.lastInterstitialRun) return false;
+    const now = Date.now();
+    if (now - this.lastInterstitialAt < INTERSTITIAL_MIN_GAP_MS) return false;
+    if (now - this.lastRewardedAt < REWARDED_TO_INTERSTITIAL_GAP_MS) return false;
+
+    this.busy = true;
+    this.lastInterstitialRun = n;
+    try {
+      await this.ensureNativeInit();
+      await AdMob.prepareInterstitial({ adId: INTERSTITIAL_ID, isTesting: IS_TESTING });
+      await AdMob.showInterstitial();
+      this.lastInterstitialAt = Date.now();
+      return true;
+    } catch (err) {
+      console.warn("AdMob interstitial unavailable:", err);
+      return false;
+    } finally {
       this.busy = false;
     }
   }
@@ -83,8 +141,8 @@ export class RewardedAdService {
     });
     try {
       const options: AdOptions = {
-        adId: ANDROID_TEST_REWARDED_ID,
-        isTesting: true,
+        adId: REWARDED_ID,
+        isTesting: IS_TESTING,
       };
       await AdMob.prepareRewardVideoAd(options);
       await AdMob.showRewardVideoAd();

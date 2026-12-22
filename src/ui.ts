@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 // ASTRA RUSH — mobile-first HTML overlay UI
 // ─────────────────────────────────────────────────────────────
-import type { AstraRushEngine } from "./engine";
+import type { AstraRushEngine, BossStatus } from "./engine";
 import { describeUpgrade, getUpgradeCost, getUpgradeLevel, MAX_UPGRADE_LVL } from "./storage";
 import { BOSS_NAMES, SKINS, WEAPON_LABELS, type MetaProgress, type SkinId, type UpgradeKind } from "./types";
 
@@ -97,6 +97,10 @@ const CSS = `
   background:linear-gradient(90deg,#feda75,#fa7e1e 25%,#d62976 55%,#962fbf 80%,#4f5bd5);border:2px solid #ffe3f3!important;box-shadow:0 5px 0 #4a0a3a,0 0 18px rgba(214,41,118,.5)}
 .ar-share:active{transform:translateY(3px);box-shadow:0 2px 0 #4a0a3a}
 .ar-share:disabled{opacity:.6}
+.ar-hook{display:none;max-width:min(86vw,340px);padding:8px 14px;border-radius:14px;font-size:15px;font-weight:900;line-height:1.25;color:#fff1c2;
+  background:linear-gradient(90deg,rgba(255,77,109,.28),rgba(255,154,26,.28));border:1.5px solid rgba(255,170,60,.75);
+  text-shadow:0 2px 0 #3a0010;box-shadow:0 0 18px rgba(255,90,60,.35);animation:arPulse .6s ease-in-out infinite alternate}
+.ar-hook b{color:#ffd34d}
 .ar-burst{font-size:64px;animation:arSpin 4s linear infinite;filter:drop-shadow(0 0 20px rgba(255,210,80,.9))}
 @keyframes arPulse{from{transform:scale(1)}to{transform:scale(1.05)}}
 @keyframes arWiggle{0%,100%{transform:rotate(0) scale(1)}10%{transform:rotate(-6deg) scale(1.06)}20%{transform:rotate(6deg) scale(1.06)}30%{transform:rotate(0) scale(1)}}
@@ -163,6 +167,7 @@ export class GameUI {
 
   private readonly defeat: HTMLDivElement;
   private readonly defeatSub: HTMLDivElement;
+  private readonly defeatHook: HTMLDivElement;
   private readonly reviveBtn: HTMLButtonElement;
 
   private last: Record<string, string> = {};
@@ -271,13 +276,14 @@ export class GameUI {
     this.defeat = el("div", "ar-overlay blocking");
     const dTitle = el("div", "ar-h1 red", "SENA FALLEN");
     this.defeatSub = el("div", "ar-info");
+    this.defeatHook = el("div", "ar-hook");
     this.reviveBtn = el("button", "ar-ad purple", "🎬 AD: SANJEEVANI REVIVE");
     this.reviveBtn.addEventListener("click", () => h.onRevive());
     const retry = el("button", "ar-big", "↻ RETRY");
     retry.addEventListener("click", () => h.onRetry());
     const toMenu = el("button", "ar-link", "Upgrades & Menu");
     toMenu.addEventListener("click", () => h.onMenu());
-    this.defeat.append(dTitle, this.defeatSub, this.reviveBtn, retry, makeShare(false), toMenu);
+    this.defeat.append(dTitle, this.defeatSub, this.defeatHook, this.reviveBtn, retry, makeShare(false), toMenu);
 
     this.root.append(this.hud, this.overdriveBtn, this.menu, this.victory, this.defeat);
     host.appendChild(this.root);
@@ -408,9 +414,22 @@ export class GameUI {
     }
   }
 
-  showDefeat(stage: number, progress: number, canRevive: boolean): void {
+  showDefeat(stage: number, progress: number, canRevive: boolean, bossStatus?: BossStatus | null): void {
     this.hideAll();
     this.defeatSub.innerHTML = `Stage <b>${stage}</b> • <b>${Math.round(progress * 100)}%</b> to the Asura King`;
+    if (bossStatus) {
+      this.defeatHook.replaceChildren(
+        "🔥 SO CLOSE! ",
+        el("b", "", bossStatus.name.toUpperCase()),
+        ` had only `,
+        el("b", "", `${bossStatus.hpPct}%`),
+        ` HP left!`,
+      );
+      this.defeatHook.style.display = "block";
+    } else {
+      this.defeatHook.replaceChildren();
+      this.defeatHook.style.display = "none";
+    }
     this.reviveBtn.style.display = canRevive ? "" : "none";
     this.reviveBtn.disabled = false;
     this.setShareState("idle");

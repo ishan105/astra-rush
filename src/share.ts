@@ -1,6 +1,9 @@
 // ─────────────────────────────────────────────────────────────
 // ASTRA RUSH — 9:16 Reels / Shorts brag-card generator (zero deps)
 // ─────────────────────────────────────────────────────────────
+import { Capacitor } from "@capacitor/core";
+import { Directory, Filesystem } from "@capacitor/filesystem";
+import { Share } from "@capacitor/share";
 
 export interface ShareStats {
   stage: number;
@@ -36,6 +39,11 @@ export async function shareScoreCard(stats: ShareStats): Promise<ShareResult> {
   const text = stats.victory
     ? `I cleared Stage ${stats.stage} and slew ${stats.bossName} with a ${stats.peakSena}-strong Dharma Sena! Can you beat my Sena? ⚔ #AstraRush`
     : `My Dharma Sena peaked at ${stats.peakSena} on Stage ${stats.stage}. Can you beat my Sena? ⚔ #AstraRush`;
+
+  if (Capacitor.isNativePlatform()) {
+    await shareNative(blob, title, text);
+    return "shared";
+  }
 
   if (typeof File === "function" && typeof navigator.share === "function") {
     const file = new File([blob], FILE_NAME, { type: "image/png" });
@@ -73,6 +81,36 @@ function getCardBlob(stats: ShareStats): Promise<Blob> {
   return p;
 }
 
+async function shareNative(blob: Blob, title: string, text: string): Promise<void> {
+  const data = await blobToBase64(blob);
+  const { uri } = await Filesystem.writeFile({ path: FILE_NAME, data, directory: Directory.Cache });
+  try {
+    await Share.share({ title, text, files: [uri], dialogTitle: "Share your ASTRA RUSH card" });
+  } catch (err) {
+    // Map a user-dismissed share sheet to AbortError so the UI resets quietly.
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/cancel/i.test(msg)) throw new DOMException("Share canceled", "AbortError");
+    throw err;
+  }
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"));
+    reader.onload = () => {
+      const res = reader.result;
+      if (typeof res !== "string") {
+        reject(new Error("Unexpected FileReader result"));
+        return;
+      }
+      const comma = res.indexOf(",");
+      resolve(comma >= 0 ? res.slice(comma + 1) : res);
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
 function downloadBlob(blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -99,22 +137,23 @@ function renderCard(stats: ShareStats): Promise<Blob> {
   drawStamp(c, stats.victory);
 
   const bossLine = stats.victory ? `⚔ ${stats.bossName.toUpperCase()} SLAIN ⚔` : `FELL BEFORE ${stats.bossName.toUpperCase()}`;
-  text(c, bossLine, W / 2, 1030, 54, stats.victory ? "#ffe9a8" : "#ffb3c0", "rgba(20,0,10,0.9)");
+  text(c, bossLine, W / 2, 1010, 54, stats.victory ? "#ffe9a8" : "#ffb3c0", "rgba(20,0,10,0.9)");
 
   // 2×2 stat grid
   const cw = 470;
   const ch = 250;
   const gx = 40;
   const x0 = (W - cw * 2 - gx) / 2;
-  const y0 = 1100;
+  const y0 = 1075;
   const gy = 34;
   statCard(c, x0, y0, cw, ch, "🛕", "STAGE", String(stats.stage), "#ffd34d");
   statCard(c, x0 + cw + gx, y0, cw, ch, "⚔", "PEAK SENA", String(Math.round(stats.peakSena)), "#4dff9a");
   statCard(c, x0, y0 + ch + gy, cw, ch, "🔥", "MAX COMBO", `×${stats.maxCombo}`, "#ff9a2a");
   statCard(c, x0 + cw + gx, y0 + ch + gy, cw, ch, "🎭", "HERO SKIN", stats.skinName.toUpperCase(), stats.skinColor);
 
-  drawCta(c, 1720);
-  text(c, "#AstraRush  •  DHARMA SENA • RAM SETU", W / 2, 1850, 34, "rgba(255,230,170,0.75)", "rgba(0,0,0,0.6)");
+  drawCta(c, 1690);
+  text(c, "#AstraRush  •  DHARMA SENA • RAM SETU", W / 2, 1790, 30, "rgba(255,230,170,0.75)", "rgba(0,0,0,0.6)");
+  drawWatermark(c, 1840);
 
   return new Promise<Blob>((resolve, reject) => {
     cv.toBlob((b) => {
@@ -359,6 +398,38 @@ function drawCta(c: CanvasRenderingContext2D, y: number): void {
   c.textAlign = "center";
   c.textBaseline = "middle";
   c.fillText(label, W / 2, y + 4);
+  c.restore();
+}
+
+function drawWatermark(c: CanvasRenderingContext2D, y: number): void {
+  const label = "ASTRA RUSH · GOOGLE PLAY";
+  const ph = 50;
+  const icon = 18; // play-triangle size
+  const gap = 14;
+  c.save();
+  c.font = `800 26px ${FONT}`;
+  const tw = c.measureText(label).width;
+  const pw = tw + icon + gap + 56;
+  const px = W / 2 - pw / 2;
+  c.fillStyle = "rgba(8,3,20,0.82)";
+  roundRect(c, px, y - ph / 2, pw, ph, ph / 2);
+  c.fill();
+  c.strokeStyle = "rgba(255,214,110,0.85)";
+  c.lineWidth = 2.5;
+  c.stroke();
+  // play glyph
+  const ix = px + 28;
+  c.fillStyle = "#ffd34d";
+  c.beginPath();
+  c.moveTo(ix, y - icon / 2);
+  c.lineTo(ix + icon * 0.9, y);
+  c.lineTo(ix, y + icon / 2);
+  c.closePath();
+  c.fill();
+  c.fillStyle = "#fff4d6";
+  c.textAlign = "left";
+  c.textBaseline = "middle";
+  c.fillText(label, ix + icon + gap, y + 1);
   c.restore();
 }
 

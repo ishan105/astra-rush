@@ -2,6 +2,7 @@
 // ASTRA RUSH — core 60fps simulation
 // ─────────────────────────────────────────────────────────────
 import * as sfx from "./audio";
+import { hapticBadGate, hapticBossHit, hapticFever, hapticGoodGate, hapticVictory } from "./haptics";
 import { getDamageMultiplier, getFireRateMultiplier, getStartingSena } from "./storage";
 import {
   BOSS_NAMES,
@@ -55,6 +56,19 @@ export const FEVER_DURATION = 6;
 export const FEVER_COOLDOWN = 3;
 const FEVER_FIRE_MULT = 1.35;
 const FEVER_COIN_MULT = 2;
+
+// Game-feel: hitstop on boss hits, slow-mo on boss kill (real-time seconds).
+const HITSTOP_DURATION = 0.04;
+const HITSTOP_SCALE = 0.08;
+const HITSTOP_THROTTLE = 0.22;
+const SLOWMO_DURATION = 0.45;
+const SLOWMO_SCALE = 0.3;
+
+export interface BossStatus {
+  name: string;
+  /** 1..100 */
+  hpPct: number;
+}
 
 function rand(a: number, b: number): number {
   return a + Math.random() * (b - a);
@@ -140,6 +154,12 @@ export class AstraRushEngine {
   /** lockout after Fever ends before it can re-trigger */
   feverCooldown = 0;
 
+  /** real-time seconds of hitstop remaining */
+  hitstopTimer = 0;
+  /** real-time seconds of boss-kill slow-mo remaining */
+  slowMoTimer = 0;
+  private hitstopCooldown = 0;
+
   private fireTimer = 0;
   private spawnTimer = 0;
   private spawnIndex = 0;
@@ -181,6 +201,16 @@ export class AstraRushEngine {
     return this.feverTimer > 0;
   }
 
+  /** Boss still standing (used for the "So close!" defeat hook). */
+  getActiveBossStatus(): BossStatus | null {
+    const b = this.boss;
+    if (!b || b.hp <= 0 || b.maxHp <= 0) return null;
+    return {
+      name: b.bossName ?? "Asura King",
+      hpPct: clamp(Math.ceil((b.hp / b.maxHp) * 100), 1, 100),
+    };
+  }
+
   get crowdHalfWidth(): number {
     return 0.05 + Math.sqrt(Math.min(Math.max(this.sena, 1), 48)) * 0.028;
   }
@@ -217,6 +247,7 @@ export class AstraRushEngine {
     this.reviveUsed = false;
     this.overdriveUsed = false;
     this.resetCombo(true);
+    this.resetTimeFx();
     this.fireTimer = 0;
     this.spawnTimer = 1.0;
     this.spawnIndex = 0;
@@ -240,6 +271,7 @@ export class AstraRushEngine {
     this.banner = null;
     this.overdriveTimer = 0;
     this.resetCombo(false);
+    this.resetTimeFx();
     this.endTimer = -1;
     this.pendingPhase = null;
   }
@@ -295,7 +327,8 @@ export class AstraRushEngine {
 
   // ── Main update ───────────────────────────────────────────
 
-  update(dt: number): void {
+  update(realDt: number): void {
+    const dt = realDt * this.timeScale(realDt);
     this.time += dt;
     this.screenShake = Math.max(0, this.screenShake - dt * 2.2);
     this.hitFlash = Math.max(0, this.hitFlash - dt * 3);
@@ -758,6 +791,11 @@ export class AstraRushEngine {
     e.flashTimer = 0.07;
     if (!e.isBoss) e.z -= 0.004; // tiny knockback
     if (e.isBoss && Math.random() < 0.3) this.burst(p.x, e.z, "#ffe066", 2, 0.3, 0.3);
+    if (e.isBoss && e.hp > 0 && this.hitstopCooldown <= 0) {
+      this.hitstopCooldown = HITSTOP_THROTTLE;
+      this.hitstopTimer = HITSTOP_DURATION;
+      hapticBossHit();
+    }
     if (e.hp > 0) return;
     e.hp = 0;
     if (e.isBoss) this.killBoss(e);
@@ -792,6 +830,9 @@ export class AstraRushEngine {
     this.addText(e.x, e.z, "VIJAYA!", "#ffe066", 2);
     this.showBanner(`${(e.bossName ?? "BOSS").toUpperCase()} SLAIN!`, "DHARMA PREVAILS", "#ffe066", 2.2);
     sfx.playBossDefeat();
+    hapticVictory();
+    this.hitstopTimer = 0;
+    this.slowMoTimer = SLOWMO_DURATION;
     this.endTimer = 1.8;
     this.pendingPhase = "victory";
   }
@@ -851,12 +892,14 @@ export class AstraRushEngine {
       this.burst(gx, g.z, g.op === "mul" ? "#5ff2ff" : "#4dff9a", 30, 0.7, 0.3);
       this.ring(this.playerX, PLAYER_LINE_Z, "#4dff9a", 0.7);
       sfx.playGateGood();
+      hapticGoodGate();
     } else {
       this.hitFlash = Math.max(this.hitFlash, 0.6);
       this.screenShake = Math.max(this.screenShake, 0.35);
       this.addText(this.playerX, PLAYER_LINE_Z - 0.05, text, "#ff4d6d", 1.4);
       this.burst(gx, g.z, "#ff4d6d", 24, 0.6, 0.3);
       sfx.playGateBad();
+      hapticBadGate();
     }
   }
 
@@ -968,6 +1011,7 @@ export class AstraRushEngine {
     this.addText(this.playerX, PLAYER_LINE_Z - 0.06, `🔥 FEVER ×${this.combo}!`, "#ffb02e", 1.6);
     this.showBanner("🔥 COMBO FEVER 🔥", "FASTER FIRE • ×2 COINS", "#ffb02e", 1.4);
     sfx.playFeverStart();
+    hapticFever();
   }
 
   private updateCombo(dt: number): void {
@@ -984,6 +1028,34 @@ export class AstraRushEngine {
         this.comboTimer = 0;
       }
     }
+  }
+
+  // ── Time FX (hitstop / slow-mo) ───────────────────────────
+
+  /** Advances real-time FX timers and returns the sim time scale for this frame. */
+  private timeScale(realDt: number): number {
+    this.hitstopCooldown = Math.max(0, this.hitstopCooldown - realDt);
+    if (this.phase !== "playing") {
+      this.hitstopTimer = 0;
+      this.slowMoTimer = 0;
+      return 1;
+    }
+    let scale = 1;
+    if (this.slowMoTimer > 0) {
+      this.slowMoTimer = Math.max(0, this.slowMoTimer - realDt);
+      scale = SLOWMO_SCALE;
+    }
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - realDt);
+      scale = Math.min(scale, HITSTOP_SCALE);
+    }
+    return scale;
+  }
+
+  private resetTimeFx(): void {
+    this.hitstopTimer = 0;
+    this.slowMoTimer = 0;
+    this.hitstopCooldown = 0;
   }
 
   // ── Helpers ───────────────────────────────────────────────
