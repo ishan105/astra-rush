@@ -60,6 +60,7 @@ const CSS = `
 .ar-ad-skip{margin-top:10px;padding:8px 16px;border-radius:99px;border:1px solid rgba(255,255,255,.25);
   background:rgba(255,255,255,.08);color:#fff7e6;font-weight:800;font-size:12px;cursor:pointer}
 .ar-ad-skip:disabled{opacity:.45;cursor:default}
+.ar-ad-qr{display:block;width:168px;max-width:65%;margin:10px auto 6px;border-radius:14px;border:2px solid rgba(255,206,90,.6);box-shadow:0 6px 20px rgba(0,0,0,.5)}
 @keyframes arAdFade{from{opacity:0}to{opacity:1}}
 @keyframes arAdPop{from{transform:scale(.7);opacity:0}to{transform:scale(1);opacity:1}}
 @keyframes arAdSpin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
@@ -277,16 +278,18 @@ export class RewardedAdService {
 
       const tag = document.createElement("div");
       tag.className = "ar-ad-tag";
-      tag.textContent = "AD BREAK";
-      const icon = document.createElement("div");
-      icon.className = "ar-ad-icon";
-      icon.textContent = "👑";
+      tag.textContent = "SUPPORT THE DEV";
       const title = document.createElement("div");
       title.className = "ar-ad-title";
-      title.textContent = "REMOVE ADS + GO PRO";
+      title.style.marginTop = "8px";
+      title.textContent = "ENJOYING ASTRA RUSH?";
       const sub = document.createElement("div");
       sub.className = "ar-ad-sub";
-      sub.textContent = "Skip all breaks, unlock instant boosts & support Astra Rush!";
+      sub.textContent = "Scan with PhonePe / GPay / Paytm (UPI) to support indie development!";
+      const qr = document.createElement("img");
+      qr.className = "ar-ad-qr";
+      qr.src = "./upi-support.png";
+      qr.alt = "PhonePe UPI Support QR";
       const bar = document.createElement("div");
       bar.className = "ar-ad-bar";
       const fill = document.createElement("div");
@@ -298,7 +301,7 @@ export class RewardedAdService {
       cta.href = ITCH_SUPPORT_URL;
       cta.target = "_blank";
       cta.rel = "noopener noreferrer";
-      cta.textContent = "👑 REMOVE ADS — SUPPORT ON ITCH.IO";
+      cta.textContent = "👑 OR SUPPORT ON ITCH.IO";
 
       const skip = document.createElement("button");
       skip.type = "button";
@@ -312,7 +315,7 @@ export class RewardedAdService {
       };
       skip.addEventListener("click", finish);
 
-      card.append(tag, icon, title, sub, bar, cta, skip);
+      card.append(tag, title, sub, qr, bar, cta, skip);
       backdrop.appendChild(card);
       backdrop.addEventListener("pointerdown", (e) => e.stopPropagation());
       document.body.appendChild(backdrop);
