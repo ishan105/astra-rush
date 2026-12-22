@@ -1,0 +1,233 @@
+// ─────────────────────────────────────────────────────────────
+// ASTRA RUSH — bootstrap, input, game-flow glue
+// ─────────────────────────────────────────────────────────────
+import { rewardedAds } from "./ads";
+import * as sfx from "./audio";
+import { AstraRushEngine } from "./engine";
+import { Renderer } from "./renderer";
+import { loadMeta, saveMeta, tryPurchaseUpgrade } from "./storage";
+import { BOSS_NAMES, type GamePhase, type UpgradeKind } from "./types";
+import { GameUI } from "./ui";
+
+const canvasEl = document.getElementById("game");
+if (!(canvasEl instanceof HTMLCanvasElement)) throw new Error("ASTRA RUSH: #game canvas missing");
+const canvas: HTMLCanvasElement = canvasEl;
+const host: HTMLElement = canvas.parentElement ?? document.body;
+
+const meta = loadMeta();
+sfx.setMuted(meta.muted);
+
+const engine = new AstraRushEngine(meta);
+const renderer = new Renderer(canvas);
+
+let adBusy = false;
+let bankedThisRun = 0;
+let victoryBase = 0;
+let victoryTripled = false;
+let lastPhase: GamePhase = engine.phase;
+
+// ── Flow helpers ────────────────────────────────────────────
+
+async function runAd(label: string): Promise<boolean> {
+  if (adBusy) return false;
+  adBusy = true;
+  ui.setAdButtonsBusy(true);
+  try {
+    return await rewardedAds.showRewardedAd(label);
+  } finally {
+    adBusy = false;
+    ui.setAdButtonsBusy(false);
+  }
+}
+
+function bankRunCoins(): void {
+  const d = engine.runCoins - bankedThisRun;
+  if (d > 0) {
+    meta.coins += d;
+    bankedThisRun = engine.runCoins;
+  }
+  meta.bestSena = Math.max(meta.bestSena, Math.min(999, Math.round(engine.peakSena)));
+  saveMeta(meta);
+}
+
+async function startRun(doubleSena: boolean): Promise<void> {
+  if (adBusy) return;
+  sfx.unlockAudio();
+  if (doubleSena) {
+    const ok = await runAd("×2 START SENA");
+    if (!ok) return;
+  }
+  bankedThisRun = 0;
+  engine.setMeta(meta);
+  engine.startRun(doubleSena);
+  lastPhase = engine.phase;
+  ui.hideOverlays();
+}
+
+function goToMenu(): void {
+  bankRunCoins();
+  engine.toMenu();
+  lastPhase = engine.phase;
+  ui.showMenu(meta);
+}
+
+function onVictory(): void {
+  const cleared = engine.stage;
+  const bossName = BOSS_NAMES[(cleared - 1) % BOSS_NAMES.length] ?? "Asura King";
+  bankRunCoins();
+  const bonus = 40 + cleared * 20;
+  meta.coins += bonus;
+  victoryBase = engine.runCoins + bonus;
+  victoryTripled = false;
+  meta.stage = Math.max(meta.stage, cleared + 1);
+  saveMeta(meta);
+  ui.showVictory(cleared, bossName, victoryBase);
+}
+
+function onDefeat(): void {
+  bankRunCoins();
+  ui.showDefeat(engine.stage, engine.progress, !engine.reviveUsed);
+}
+
+// ── UI ──────────────────────────────────────────────────────
+
+const ui = new GameUI(host, canvas, {
+  onPlay: (doubleSena) => {
+    void startRun(doubleSena);
+  },
+  onUpgrade: (kind: UpgradeKind) => {
+    sfx.unlockAudio();
+    if (tryPurchaseUpgrade(meta, kind)) {
+      sfx.playUpgrade();
+      engine.setMeta(meta);
+    } else {
+      sfx.playGateBad();
+    }
+    ui.refreshMenu(meta);
+  },
+  onNextStage: () => {
+    goToMenu();
+  },
+  onTripleCoins: () => {
+    if (victoryTripled) return;
+    void runAd("×3 COINS").then((ok) => {
+      if (!ok || victoryTripled) return;
+      victoryTripled = true;
+      meta.coins += victoryBase * 2;
+      saveMeta(meta);
+      ui.setVictoryCoins(victoryBase * 3, true);
+      sfx.playCoin();
+      sfx.playUpgrade();
+    });
+  },
+  onRevive: () => {
+    if (engine.reviveUsed || engine.phase !== "defeat") return;
+    void runAd("SANJEEVANI REVIVE").then((ok) => {
+      if (!ok || engine.phase !== "defeat") return;
+      engine.reviveWithSanjeevani();
+      lastPhase = engine.phase;
+      ui.hideOverlays();
+    });
+  },
+  onRetry: () => {
+    bankRunCoins();
+    void startRun(false);
+  },
+  onMenu: () => {
+    goToMenu();
+  },
+  onToggleSound: () => {
+    meta.muted = !meta.muted;
+    sfx.setMuted(meta.muted);
+    if (!meta.muted) sfx.unlockAudio();
+    ui.setMuted(meta.muted);
+    saveMeta(meta);
+  },
+  onOverdrive: () => {
+    if (engine.overdriveUsed || engine.phase !== "playing") return;
+    void runAd("CHAKRA STORM").then((ok) => {
+      if (ok && engine.phase === "playing" && !engine.overdriveUsed) engine.activateOverdrive(8);
+    });
+  },
+});
+ui.setMuted(meta.muted);
+ui.showMenu(meta);
+
+// ── Input: drag anywhere + keyboard ─────────────────────────
+
+let dragging = false;
+let activePointer = -1;
+let dragStartX = 0;
+let dragStartTarget = 0;
+
+canvas.addEventListener("pointerdown", (ev) => {
+  ev.preventDefault();
+  sfx.unlockAudio();
+  if (adBusy) return;
+  if (engine.phase === "menu") void startRun(false);
+  dragging = true;
+  activePointer = ev.pointerId;
+  dragStartX = ev.clientX;
+  dragStartTarget = engine.targetX;
+  try {
+    canvas.setPointerCapture(ev.pointerId);
+  } catch {
+    /* ignore */
+  }
+});
+
+canvas.addEventListener("pointermove", (ev) => {
+  if (!dragging || ev.pointerId !== activePointer) return;
+  const w = Math.max(1, canvas.getBoundingClientRect().width);
+  engine.setTargetX(dragStartTarget + ((ev.clientX - dragStartX) / (w * 0.5)) * 1.25);
+});
+
+const endDrag = (ev: PointerEvent): void => {
+  if (ev.pointerId !== activePointer) return;
+  dragging = false;
+  activePointer = -1;
+};
+canvas.addEventListener("pointerup", endDrag);
+canvas.addEventListener("pointercancel", endDrag);
+canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+
+const keys = new Set<string>();
+window.addEventListener("keydown", (ev) => {
+  sfx.unlockAudio();
+  if (["ArrowLeft", "ArrowRight", "Space"].includes(ev.code)) ev.preventDefault();
+  keys.add(ev.code);
+  if ((ev.code === "Enter" || ev.code === "Space") && engine.phase === "menu" && !adBusy) void startRun(false);
+});
+window.addEventListener("keyup", (ev) => {
+  keys.delete(ev.code);
+});
+window.addEventListener("blur", () => keys.clear());
+
+// ── Main loop ───────────────────────────────────────────────
+
+let lastT = performance.now();
+
+function frame(now: number): void {
+  const dt = Math.min(0.05, Math.max(0, (now - lastT) / 1000));
+  lastT = now;
+
+  let dir = 0;
+  if (keys.has("ArrowLeft") || keys.has("KeyA")) dir -= 1;
+  if (keys.has("ArrowRight") || keys.has("KeyD")) dir += 1;
+  if (dir !== 0 && engine.phase === "playing") engine.nudgeTargetX(dir * 2.1 * dt);
+
+  if (!adBusy) engine.update(dt);
+
+  if (engine.phase !== lastPhase) {
+    const p = engine.phase;
+    lastPhase = p;
+    if (p === "victory") onVictory();
+    else if (p === "defeat") onDefeat();
+  }
+
+  renderer.render(engine);
+  ui.update(engine, meta.coins + Math.max(0, engine.runCoins - bankedThisRun));
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);

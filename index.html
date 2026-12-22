@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>ASTRA RUSH — ×2 Dharma Sena</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; }
+      html, body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #070912;
+        color: #fff7e6;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        touch-action: none;
+      }
+      #app {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        max-width: 480px;
+        max-height: 920px;
+        box-shadow: 0 0 60px rgba(255, 180, 40, 0.16);
+        border-radius: 0;
+        touch-action: none;
+      }
+      @media (min-width: 520px) {
+        canvas { border-radius: 18px; border: 1px solid rgba(255, 200, 80, 0.22); }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game"></canvas>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

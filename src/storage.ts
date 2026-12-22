@@ -1,0 +1,122 @@
+import type { MetaProgress, UpgradeKind } from "./types";
+
+const STORAGE_KEY = "astra_rush_meta_v1";
+
+export const MAX_UPGRADE_LVL = 40;
+
+export function defaultMeta(): MetaProgress {
+  return {
+    coins: 0,
+    stage: 1,
+    bestSena: 0,
+    startSenaLvl: 0,
+    fireRateLvl: 0,
+    damageLvl: 0,
+    muted: false,
+  };
+}
+
+function num(v: unknown, fallback: number, min: number, max: number): number {
+  if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(v)));
+}
+
+export function loadMeta(): MetaProgress {
+  const d = defaultMeta();
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return d;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return d;
+    const o = parsed as Record<string, unknown>;
+    return {
+      coins: num(o["coins"], d.coins, 0, 1e12),
+      stage: num(o["stage"], d.stage, 1, 9999),
+      bestSena: num(o["bestSena"], d.bestSena, 0, 999),
+      startSenaLvl: num(o["startSenaLvl"], 0, 0, MAX_UPGRADE_LVL),
+      fireRateLvl: num(o["fireRateLvl"], 0, 0, MAX_UPGRADE_LVL),
+      damageLvl: num(o["damageLvl"], 0, 0, MAX_UPGRADE_LVL),
+      muted: o["muted"] === true,
+    };
+  } catch {
+    return d;
+  }
+}
+
+export function saveMeta(meta: MetaProgress): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(meta));
+  } catch {
+    /* storage unavailable (private mode / quota) — ignore */
+  }
+}
+
+// ── Upgrade economy ─────────────────────────────────────────
+
+const UPGRADE_BASE: Record<UpgradeKind, number> = { startSena: 30, fireRate: 45, damage: 60 };
+const UPGRADE_GROWTH: Record<UpgradeKind, number> = { startSena: 1.32, fireRate: 1.38, damage: 1.42 };
+
+export function getUpgradeLevel(meta: MetaProgress, kind: UpgradeKind): number {
+  switch (kind) {
+    case "startSena":
+      return meta.startSenaLvl;
+    case "fireRate":
+      return meta.fireRateLvl;
+    case "damage":
+      return meta.damageLvl;
+  }
+}
+
+export function getUpgradeCost(kind: UpgradeKind, lvl: number): number {
+  const raw = UPGRADE_BASE[kind] * Math.pow(UPGRADE_GROWTH[kind], lvl);
+  // round to "nice" numbers
+  if (raw < 100) return Math.round(raw / 5) * 5;
+  if (raw < 1000) return Math.round(raw / 10) * 10;
+  return Math.round(raw / 50) * 50;
+}
+
+export function tryPurchaseUpgrade(meta: MetaProgress, kind: UpgradeKind): boolean {
+  const lvl = getUpgradeLevel(meta, kind);
+  if (lvl >= MAX_UPGRADE_LVL) return false;
+  const cost = getUpgradeCost(kind, lvl);
+  if (meta.coins < cost) return false;
+  meta.coins -= cost;
+  switch (kind) {
+    case "startSena":
+      meta.startSenaLvl++;
+      break;
+    case "fireRate":
+      meta.fireRateLvl++;
+      break;
+    case "damage":
+      meta.damageLvl++;
+      break;
+  }
+  saveMeta(meta);
+  return true;
+}
+
+// ── Stat calculators ────────────────────────────────────────
+
+export function getStartingSena(meta: MetaProgress): number {
+  return 5 + meta.startSenaLvl * 3;
+}
+
+export function getFireRateMultiplier(meta: MetaProgress): number {
+  return 1 + meta.fireRateLvl * 0.08;
+}
+
+export function getDamageMultiplier(meta: MetaProgress): number {
+  return 1 + meta.damageLvl * 0.15;
+}
+
+export function describeUpgrade(meta: MetaProgress, kind: UpgradeKind): string {
+  switch (kind) {
+    case "startSena":
+      return `${getStartingSena(meta)} ⚔`;
+    case "fireRate":
+      return `×${getFireRateMultiplier(meta).toFixed(2)}`;
+    case "damage":
+      return `×${getDamageMultiplier(meta).toFixed(2)}`;
+  }
+}

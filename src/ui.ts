@@ -1,0 +1,372 @@
+// ─────────────────────────────────────────────────────────────
+// ASTRA RUSH — mobile-first HTML overlay UI
+// ─────────────────────────────────────────────────────────────
+import type { AstraRushEngine } from "./engine";
+import { describeUpgrade, getUpgradeCost, getUpgradeLevel, MAX_UPGRADE_LVL } from "./storage";
+import { BOSS_NAMES, WEAPON_LABELS, type MetaProgress, type UpgradeKind } from "./types";
+
+export interface UIHandlers {
+  onPlay(doubleSena: boolean): void;
+  onUpgrade(kind: UpgradeKind): void;
+  onNextStage(): void;
+  onTripleCoins(): void;
+  onRevive(): void;
+  onRetry(): void;
+  onMenu(): void;
+  onToggleSound(): void;
+  onOverdrive(): void;
+}
+
+const CSS = `
+.ar-root{position:absolute;pointer-events:none;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff7e6;z-index:5}
+.ar-root button{font-family:inherit;cursor:pointer;border:0;pointer-events:auto;touch-action:manipulation}
+.ar-hud{position:absolute;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top,0px) + 10px) 10px 0;display:flex;flex-direction:column;align-items:center;gap:7px;transition:opacity .2s}
+.ar-hud-row{display:flex;align-items:center;gap:7px;width:100%}
+.ar-chip{background:rgba(14,6,30,.72);border:1.5px solid rgba(255,206,90,.55);border-radius:99px;padding:5px 10px;font-weight:900;font-size:13px;white-space:nowrap;box-shadow:0 3px 0 rgba(0,0,0,.35)}
+.ar-stage b{color:#ffd34d}
+.ar-progress{position:relative;flex:1;height:22px;border-radius:99px;background:rgba(14,6,30,.72);border:1.5px solid rgba(255,206,90,.55);overflow:hidden;box-shadow:0 3px 0 rgba(0,0,0,.35)}
+.ar-progress-fill{position:absolute;left:0;top:0;bottom:0;width:0%;background:linear-gradient(90deg,#ff9a1a,#ffe066);border-radius:99px;transition:width .1s linear}
+.ar-progress.boss .ar-progress-fill{background:linear-gradient(90deg,#8a0f2e,#ff2d55,#ff7a8c);box-shadow:0 0 12px #ff2d55}
+.ar-progress-label{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:900;letter-spacing:.06em;text-shadow:0 1px 2px #000,0 0 4px #000}
+.ar-coins b{color:#ffd34d}
+.ar-sound{width:34px;height:34px;border-radius:50%!important;background:rgba(14,6,30,.72)!important;border:1.5px solid rgba(255,206,90,.55)!important;font-size:16px;color:#fff;box-shadow:0 3px 0 rgba(0,0,0,.35)}
+.ar-weapon{font-size:12px;letter-spacing:.08em;transition:transform .15s}
+.ar-weapon.od{background:linear-gradient(90deg,#ff9a1a,#ffe066);color:#3a1800;border-color:#fff;animation:arPulse .5s ease-in-out infinite alternate}
+.ar-overdrive{position:absolute;right:10px;top:42%;padding:11px 13px;border-radius:16px;font-weight:900;font-size:13px;line-height:1.15;color:#3a1800;
+  background:linear-gradient(180deg,#fff1a8,#ffcc33 55%,#e08a10);border:2px solid #fff!important;box-shadow:0 4px 0 #8a4a00,0 0 22px rgba(255,200,60,.75);
+  animation:arWiggle 1.6s ease-in-out infinite;display:none;max-width:120px;text-align:center}
+.ar-overdrive:active{transform:translateY(3px);box-shadow:0 1px 0 #8a4a00}
+.ar-overlay{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;padding:20px 16px;text-align:center;gap:12px}
+.ar-overlay.show{display:flex;animation:arFade .25s ease-out}
+.ar-overlay.blocking{pointer-events:auto;background:radial-gradient(ellipse at center,rgba(30,8,50,.72),rgba(5,2,14,.92))}
+.ar-menu{background:linear-gradient(180deg,rgba(8,3,24,.55) 0%,rgba(8,3,24,0) 35%,rgba(8,3,24,0) 55%,rgba(8,3,24,.75) 100%)}
+.ar-title{font-size:min(15vw,62px);font-weight:1000;font-weight:900;letter-spacing:.03em;line-height:.95;
+  background:linear-gradient(180deg,#fffbe0 0%,#ffe066 35%,#ffaa1a 70%,#c45a00 100%);-webkit-background-clip:text;background-clip:text;color:transparent;
+  filter:drop-shadow(0 4px 0 #4a1a00) drop-shadow(0 0 18px rgba(255,180,40,.6));animation:arFloat 2.4s ease-in-out infinite}
+.ar-sub{font-size:12px;font-weight:800;letter-spacing:.22em;color:#ffcf7a;text-shadow:0 2px 0 #000}
+.ar-info{font-size:13px;font-weight:800;opacity:.92;text-shadow:0 2px 2px #000}
+.ar-info b{color:#ffd34d}
+.ar-spacer{flex:1;min-height:10px}
+.ar-cards{display:flex;gap:8px;width:100%;max-width:420px;pointer-events:auto}
+.ar-card{flex:1;border-radius:16px;padding:9px 4px 8px;background:linear-gradient(180deg,rgba(60,22,90,.92),rgba(22,8,40,.94));border:1.5px solid rgba(255,206,90,.6)!important;
+  color:#fff7e6;display:flex;flex-direction:column;align-items:center;gap:2px;box-shadow:0 4px 0 rgba(0,0,0,.45)}
+.ar-card:active{transform:translateY(3px);box-shadow:0 1px 0 rgba(0,0,0,.45)}
+.ar-card .ic{font-size:24px;filter:drop-shadow(0 0 6px rgba(255,200,80,.6))}
+.ar-card .nm{font-size:10px;font-weight:900;letter-spacing:.08em;opacity:.85}
+.ar-card .lv{font-size:10px;font-weight:800;color:#ffcf7a}
+.ar-card .val{font-size:15px;font-weight:900}
+.ar-card .cost{margin-top:3px;font-size:12px;font-weight:900;padding:3px 9px;border-radius:99px;background:linear-gradient(180deg,#ffe066,#ff9a1a);color:#3a1800}
+.ar-card.off{filter:saturate(.35) brightness(.75)}
+.ar-card.off .cost{background:#5a4a5a;color:#ddd}
+.ar-big{min-width:min(78vw,300px);padding:16px 26px;border-radius:20px;font-size:22px;font-weight:900;letter-spacing:.06em;color:#3a1800;
+  background:linear-gradient(180deg,#fff6c2 0%,#ffd34d 40%,#ff9a1a 100%);border:2px solid #fff!important;
+  box-shadow:0 6px 0 #8a4a00,0 0 30px rgba(255,190,50,.6);animation:arPulse .9s ease-in-out infinite alternate}
+.ar-big:active{transform:translateY(4px);box-shadow:0 2px 0 #8a4a00}
+.ar-ad{min-width:min(70vw,270px);padding:12px 20px;border-radius:16px;font-size:15px;font-weight:900;color:#fff;letter-spacing:.03em;
+  background:linear-gradient(180deg,#2ef58a,#0fa860);border:2px solid #c9ffe2!important;box-shadow:0 5px 0 #075a32,0 0 20px rgba(46,245,138,.45)}
+.ar-ad:active{transform:translateY(3px);box-shadow:0 2px 0 #075a32}
+.ar-ad.purple{background:linear-gradient(180deg,#c77dff,#7b2cbf);border-color:#ecd4ff!important;box-shadow:0 5px 0 #3c0d66,0 0 20px rgba(199,125,255,.5)}
+.ar-ad:disabled{opacity:.45;filter:grayscale(.6);animation:none}
+.ar-link{background:none;color:#ffcf7a;font-weight:800;font-size:13px;text-decoration:underline;padding:6px 12px}
+.ar-hint{font-size:11px;opacity:.75;font-weight:700}
+.ar-h1{font-size:min(10vw,40px);font-weight:900;letter-spacing:.03em;text-shadow:0 4px 0 #3a0a00,0 0 20px rgba(255,190,60,.7)}
+.ar-h1.gold{color:#ffe066}
+.ar-h1.red{color:#ff5c7a;text-shadow:0 4px 0 #3a0010,0 0 20px rgba(255,40,80,.6)}
+.ar-reward{font-size:30px;font-weight:900;color:#ffd34d;text-shadow:0 3px 0 #4a1a00}
+.ar-burst{font-size:64px;animation:arSpin 4s linear infinite;filter:drop-shadow(0 0 20px rgba(255,210,80,.9))}
+@keyframes arPulse{from{transform:scale(1)}to{transform:scale(1.05)}}
+@keyframes arWiggle{0%,100%{transform:rotate(0) scale(1)}10%{transform:rotate(-6deg) scale(1.06)}20%{transform:rotate(6deg) scale(1.06)}30%{transform:rotate(0) scale(1)}}
+@keyframes arFade{from{opacity:0}to{opacity:1}}
+@keyframes arFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+@keyframes arSpin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+`;
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+
+interface CardRefs {
+  btn: HTMLButtonElement;
+  lv: HTMLElement;
+  val: HTMLElement;
+  cost: HTMLElement;
+}
+
+const UPGRADES: readonly { kind: UpgradeKind; icon: string; name: string }[] = [
+  { kind: "startSena", icon: "⚔", name: "START SENA" },
+  { kind: "fireRate", icon: "🏹", name: "FIRE RATE" },
+  { kind: "damage", icon: "🔱", name: "ASTRA POWER" },
+];
+
+export class GameUI {
+  private readonly host: HTMLElement;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly root: HTMLDivElement;
+  private readonly hud: HTMLDivElement;
+  private readonly stageEl: HTMLElement;
+  private readonly progress: HTMLDivElement;
+  private readonly progressFill: HTMLDivElement;
+  private readonly progressLabel: HTMLSpanElement;
+  private readonly coinsEl: HTMLElement;
+  private readonly soundBtn: HTMLButtonElement;
+  private readonly weaponEl: HTMLDivElement;
+  private readonly overdriveBtn: HTMLButtonElement;
+
+  private readonly menu: HTMLDivElement;
+  private readonly menuInfo: HTMLDivElement;
+  private readonly menuCoins: HTMLDivElement;
+  private readonly cards = new Map<UpgradeKind, CardRefs>();
+  private readonly doubleBtn: HTMLButtonElement;
+
+  private readonly victory: HTMLDivElement;
+  private readonly victoryTitle: HTMLDivElement;
+  private readonly victorySub: HTMLDivElement;
+  private readonly victoryReward: HTMLDivElement;
+  private readonly tripleBtn: HTMLButtonElement;
+
+  private readonly defeat: HTMLDivElement;
+  private readonly defeatSub: HTMLDivElement;
+  private readonly reviveBtn: HTMLButtonElement;
+
+  private last: Record<string, string> = {};
+
+  constructor(host: HTMLElement, canvas: HTMLCanvasElement, h: UIHandlers) {
+    this.host = host;
+    this.canvas = canvas;
+    if (!document.getElementById("ar-ui-style")) {
+      const st = el("style");
+      st.id = "ar-ui-style";
+      st.textContent = CSS;
+      document.head.appendChild(st);
+    }
+    if (getComputedStyle(host).position === "static") host.style.position = "relative";
+
+    this.root = el("div", "ar-root");
+
+    // ── HUD
+    this.hud = el("div", "ar-hud");
+    const row = el("div", "ar-hud-row");
+    this.stageEl = el("div", "ar-chip ar-stage");
+    this.progress = el("div", "ar-progress");
+    this.progressFill = el("div", "ar-progress-fill");
+    this.progressLabel = el("span", "ar-progress-label");
+    this.progress.append(this.progressFill, this.progressLabel);
+    this.coinsEl = el("div", "ar-chip ar-coins");
+    this.soundBtn = el("button", "ar-sound");
+    this.soundBtn.addEventListener("click", () => h.onToggleSound());
+    row.append(this.stageEl, this.progress, this.coinsEl, this.soundBtn);
+    this.weaponEl = el("div", "ar-chip ar-weapon");
+    this.hud.append(row, this.weaponEl);
+
+    this.overdriveBtn = el("button", "ar-overdrive", "⚡ AD: CHAKRA STORM");
+    this.overdriveBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.overdriveBtn.addEventListener("click", () => h.onOverdrive());
+
+    // ── Menu
+    this.menu = el("div", "ar-overlay ar-menu");
+    const title = el("div", "ar-title", "ASTRA RUSH");
+    const sub = el("div", "ar-sub", "DHARMA SENA • RAM SETU");
+    this.menuInfo = el("div", "ar-info");
+    const spacer = el("div", "ar-spacer");
+    this.menuCoins = el("div", "ar-chip ar-coins");
+    const cardsWrap = el("div", "ar-cards");
+    for (const up of UPGRADES) {
+      const btn = el("button", "ar-card");
+      const ic = el("div", "ic", up.icon);
+      const nm = el("div", "nm", up.name);
+      const lv = el("div", "lv");
+      const val = el("div", "val");
+      const cost = el("div", "cost");
+      btn.append(ic, nm, lv, val, cost);
+      btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+      btn.addEventListener("click", () => h.onUpgrade(up.kind));
+      cardsWrap.appendChild(btn);
+      this.cards.set(up.kind, { btn, lv, val, cost });
+    }
+    const play = el("button", "ar-big", "SWIPE TO PLAY");
+    play.addEventListener("pointerdown", (e) => e.stopPropagation());
+    play.addEventListener("click", () => h.onPlay(false));
+    this.doubleBtn = el("button", "ar-ad", "🎬 AD: ×2 START SENA");
+    this.doubleBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.doubleBtn.addEventListener("click", () => h.onPlay(true));
+    const hint = el("div", "ar-hint", "Drag / ← → to steer • Shoot gates to power them up");
+    this.menu.append(title, sub, this.menuInfo, spacer, this.menuCoins, cardsWrap, play, this.doubleBtn, hint);
+
+    // ── Victory
+    this.victory = el("div", "ar-overlay blocking");
+    const vb = el("div", "ar-burst", "☸");
+    this.victoryTitle = el("div", "ar-h1 gold");
+    this.victorySub = el("div", "ar-info");
+    const vLabel = el("div", "ar-sub", "GOLD EARNED");
+    this.victoryReward = el("div", "ar-reward");
+    const next = el("button", "ar-big", "NEXT STAGE ▶");
+    next.addEventListener("click", () => h.onNextStage());
+    this.tripleBtn = el("button", "ar-ad", "🎬 AD: ×3 COINS");
+    this.tripleBtn.addEventListener("click", () => h.onTripleCoins());
+    this.victory.append(vb, this.victoryTitle, this.victorySub, vLabel, this.victoryReward, this.tripleBtn, next);
+
+    // ── Defeat
+    this.defeat = el("div", "ar-overlay blocking");
+    const dTitle = el("div", "ar-h1 red", "SENA FALLEN");
+    this.defeatSub = el("div", "ar-info");
+    this.reviveBtn = el("button", "ar-ad purple", "🎬 AD: SANJEEVANI REVIVE");
+    this.reviveBtn.addEventListener("click", () => h.onRevive());
+    const retry = el("button", "ar-big", "↻ RETRY");
+    retry.addEventListener("click", () => h.onRetry());
+    const toMenu = el("button", "ar-link", "Upgrades & Menu");
+    toMenu.addEventListener("click", () => h.onMenu());
+    this.defeat.append(dTitle, this.defeatSub, this.reviveBtn, retry, toMenu);
+
+    this.root.append(this.hud, this.overdriveBtn, this.menu, this.victory, this.defeat);
+    host.appendChild(this.root);
+
+    const relayout = (): void => this.layout();
+    window.addEventListener("resize", relayout);
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(relayout).observe(canvas);
+    this.layout();
+  }
+
+  /** Keep the overlay pinned exactly over the canvas. */
+  layout(): void {
+    const r = this.canvas.getBoundingClientRect();
+    const hr = this.host.getBoundingClientRect();
+    const s = this.root.style;
+    s.left = `${r.left - hr.left}px`;
+    s.top = `${r.top - hr.top}px`;
+    s.width = `${r.width}px`;
+    s.height = `${r.height}px`;
+    s.borderRadius = getComputedStyle(this.canvas).borderRadius;
+  }
+
+  private set(key: string, value: string, apply: () => void): void {
+    if (this.last[key] === value) return;
+    this.last[key] = value;
+    apply();
+  }
+
+  setMuted(muted: boolean): void {
+    this.soundBtn.textContent = muted ? "🔇" : "🔊";
+  }
+
+  private hideAll(): void {
+    this.menu.classList.remove("show");
+    this.victory.classList.remove("show");
+    this.defeat.classList.remove("show");
+  }
+
+  hideOverlays(): void {
+    this.hideAll();
+  }
+
+  showMenu(meta: MetaProgress): void {
+    this.hideAll();
+    this.menu.classList.add("show");
+    this.doubleBtn.disabled = false;
+    this.refreshMenu(meta);
+  }
+
+  refreshMenu(meta: MetaProgress): void {
+    const boss = BOSS_NAMES[(meta.stage - 1) % BOSS_NAMES.length] ?? "Asura";
+    this.menuInfo.innerHTML = `STAGE <b>${meta.stage}</b> • BOSS: <b>${boss.toUpperCase()}</b>${
+      meta.bestSena > 0 ? ` • BEST ⚔ <b>${meta.bestSena}</b>` : ""
+    }`;
+    this.menuCoins.innerHTML = `🪙 <b>${Math.floor(meta.coins)}</b>`;
+    for (const up of UPGRADES) {
+      const refs = this.cards.get(up.kind);
+      if (!refs) continue;
+      const lvl = getUpgradeLevel(meta, up.kind);
+      const maxed = lvl >= MAX_UPGRADE_LVL;
+      const cost = getUpgradeCost(up.kind, lvl);
+      refs.lv.textContent = `LV ${lvl + 1}`;
+      refs.val.textContent = describeUpgrade(meta, up.kind);
+      refs.cost.textContent = maxed ? "MAX" : `🪙 ${cost}`;
+      refs.btn.classList.toggle("off", maxed || meta.coins < cost);
+    }
+  }
+
+  showVictory(stage: number, bossName: string, coins: number): void {
+    this.hideAll();
+    this.victoryTitle.textContent = `STAGE ${stage} CLEARED!`;
+    this.victorySub.innerHTML = `<b>${bossName.toUpperCase()}</b> has fallen. Dharma prevails!`;
+    this.victoryReward.textContent = `🪙 ${coins}`;
+    this.tripleBtn.disabled = false;
+    this.tripleBtn.textContent = "🎬 AD: ×3 COINS";
+    this.victory.classList.add("show");
+  }
+
+  setVictoryCoins(coins: number, tripled: boolean): void {
+    this.victoryReward.textContent = `🪙 ${coins}`;
+    if (tripled) {
+      this.tripleBtn.disabled = true;
+      this.tripleBtn.textContent = "✓ ×3 CLAIMED";
+    }
+  }
+
+  showDefeat(stage: number, progress: number, canRevive: boolean): void {
+    this.hideAll();
+    this.defeatSub.innerHTML = `Stage <b>${stage}</b> • <b>${Math.round(progress * 100)}%</b> to the Asura King`;
+    this.reviveBtn.style.display = canRevive ? "" : "none";
+    this.reviveBtn.disabled = false;
+    this.defeat.classList.add("show");
+  }
+
+  setAdButtonsBusy(busy: boolean): void {
+    this.doubleBtn.disabled = busy;
+    this.reviveBtn.disabled = busy;
+    if (busy) this.tripleBtn.disabled = true;
+  }
+
+  /** Per-frame HUD refresh (only touches the DOM when values change). */
+  update(e: AstraRushEngine, totalCoins: number): void {
+    const playing = e.phase === "playing";
+    this.set("hudVis", e.phase === "menu" ? "0" : "1", () => {
+      this.hud.style.opacity = e.phase === "menu" ? "0" : "1";
+    });
+    this.set("stage", String(e.stage), () => {
+      this.stageEl.innerHTML = `STAGE <b>${e.stage}</b>`;
+    });
+
+    const boss = e.boss;
+    if (boss) {
+      const pct = (e.bossHpRatio * 100).toFixed(1);
+      this.set("bossMode", "1", () => this.progress.classList.add("boss"));
+      this.set("prog", `b${pct}`, () => {
+        this.progressFill.style.width = `${pct}%`;
+      });
+      this.set("progLabel", `${boss.bossName ?? ""}${Math.ceil(boss.hp)}`, () => {
+        this.progressLabel.textContent = `👹 ${(boss.bossName ?? "BOSS").toUpperCase()} ${Math.ceil(Math.max(0, boss.hp))}`;
+      });
+    } else {
+      const pct = (e.progress * 100).toFixed(1);
+      this.set("bossMode", "0", () => this.progress.classList.remove("boss"));
+      this.set("prog", `p${pct}`, () => {
+        this.progressFill.style.width = `${pct}%`;
+      });
+      const label = e.progress >= 1 ? "⚠ BOSS INCOMING" : `${Math.floor(e.progress * 100)}% → BOSS`;
+      this.set("progLabel", label, () => {
+        this.progressLabel.textContent = label;
+      });
+    }
+
+    this.set("coins", String(Math.floor(totalCoins)), () => {
+      this.coinsEl.innerHTML = `🪙 <b>${Math.floor(totalCoins)}</b>`;
+    });
+
+    const od = e.overdriveTimer > 0;
+    const w = WEAPON_LABELS[e.effectiveWeapon];
+    const wText = od ? `☸ SUDARSHANA OVERDRIVE ${e.overdriveTimer.toFixed(1)}s` : `${w.icon} ${w.name}`;
+    this.set("weapon", wText, () => {
+      this.weaponEl.textContent = wText;
+      this.weaponEl.classList.toggle("od", od);
+      this.weaponEl.style.color = od ? "" : w.color;
+    });
+
+    const showOd = playing && !e.overdriveUsed && e.progress > 0.06 && e.sena > 0;
+    this.set("odBtn", showOd ? "1" : "0", () => {
+      this.overdriveBtn.style.display = showOd ? "block" : "none";
+    });
+  }
+}
