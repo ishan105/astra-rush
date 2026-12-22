@@ -163,8 +163,7 @@ let dragStartTarget = 0;
 canvas.addEventListener("pointerdown", (ev) => {
   ev.preventDefault();
   sfx.unlockAudio();
-  if (adBusy) return;
-  if (engine.phase === "menu") void startRun(false);
+  if (adBusy || engine.phase !== "playing") return;
   dragging = true;
   activePointer = ev.pointerId;
   dragStartX = ev.clientX;

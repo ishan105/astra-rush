@@ -1,12 +1,19 @@
-// Mock rewarded-ad service — simulates the mobile rewarded-video UX.
-// Swap the body of showRewardedAd() for a real SDK (AdMob / AppLovin / CrazyGames) later.
+// Rewarded-ad service:
+// - On native Android/iOS (Capacitor): uses @capacitor-community/admob with official Google Test Ad Unit IDs.
+// - On Web: shows a clean 1.2s simulated rewarded-ad modal for local testing.
+import { Capacitor } from "@capacitor/core";
+import { AdMob, RewardAdPluginEvents, type AdOptions } from "@capacitor-community/admob";
+
+// Official Google AdMob Android Test Rewarded Ad Unit ID.
+// Replace with your production AdMob Rewarded Unit ID ONLY when publishing to Play Store.
+const ANDROID_TEST_REWARDED_ID = "ca-app-pub-3940256099942544/5224354917";
 
 const AD_DURATION_MS = 1200;
 const STYLE_ID = "ar-ad-style";
 
 const CSS = `
 .ar-ad-backdrop{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;
-  background:rgba(4,4,14,.82);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+  background:rgba(4,4,14,.84);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
   animation:arAdFade .18s ease-out;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 .ar-ad-card{width:min(86vw,340px);border-radius:22px;padding:22px 20px 18px;text-align:center;color:#fff7e6;
   background:linear-gradient(160deg,#2a1458 0%,#12082a 60%,#1b0d10 100%);
@@ -37,16 +44,61 @@ function injectStyle(): void {
 
 export class RewardedAdService {
   private busy = false;
+  private nativeInitPromise: Promise<void> | null = null;
 
   get isShowing(): boolean {
     return this.busy;
   }
 
-  showRewardedAd(label: string): Promise<boolean> {
-    if (this.busy) return Promise.resolve(false);
-    this.busy = true;
-    injectStyle();
+  private async ensureNativeInit(): Promise<void> {
+    if (!this.nativeInitPromise) {
+      this.nativeInitPromise = AdMob.initialize({
+        initializeForTesting: true,
+      }).catch((err) => {
+        this.nativeInitPromise = null;
+        throw err;
+      });
+    }
+    return this.nativeInitPromise;
+  }
 
+  async showRewardedAd(label: string): Promise<boolean> {
+    if (this.busy) return false;
+    this.busy = true;
+    try {
+      if (Capacitor.isNativePlatform()) {
+        return await this.showNativeRewarded();
+      }
+      return await this.showWebMock(label);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async showNativeRewarded(): Promise<boolean> {
+    await this.ensureNativeInit();
+    let earned = false;
+    const rewardHandle = await AdMob.addListener(RewardAdPluginEvents.Rewarded, () => {
+      earned = true;
+    });
+    try {
+      const options: AdOptions = {
+        adId: ANDROID_TEST_REWARDED_ID,
+        isTesting: true,
+      };
+      await AdMob.prepareRewardVideoAd(options);
+      await AdMob.showRewardVideoAd();
+      return earned;
+    } catch (err) {
+      console.warn("AdMob rewarded video unavailable:", err);
+      return false;
+    } finally {
+      await rewardHandle.remove();
+    }
+  }
+
+  private showWebMock(label: string): Promise<boolean> {
+    injectStyle();
     return new Promise<boolean>((resolve) => {
       const backdrop = document.createElement("div");
       backdrop.className = "ar-ad-backdrop";
@@ -75,7 +127,6 @@ export class RewardedAdService {
 
       card.append(tag, icon, title, sub, bar, count);
       backdrop.appendChild(card);
-      // swallow input so the game beneath doesn't react
       backdrop.addEventListener("pointerdown", (e) => e.stopPropagation());
       document.body.appendChild(backdrop);
 
@@ -93,7 +144,6 @@ export class RewardedAdService {
         count.textContent = "✓ REWARD GRANTED";
         window.setTimeout(() => {
           backdrop.remove();
-          this.busy = false;
           resolve(true);
         }, 280);
       };

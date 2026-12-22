@@ -37,7 +37,7 @@ const CSS = `
   animation:arWiggle 1.6s ease-in-out infinite;display:none;max-width:120px;text-align:center}
 .ar-overdrive:active{transform:translateY(3px);box-shadow:0 1px 0 #8a4a00}
 .ar-overlay{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;padding:20px 16px;text-align:center;gap:12px}
-.ar-overlay.show{display:flex;animation:arFade .25s ease-out}
+.ar-overlay.show{display:flex}
 .ar-overlay.blocking{pointer-events:auto;background:radial-gradient(ellipse at center,rgba(30,8,50,.72),rgba(5,2,14,.92))}
 .ar-menu{background:linear-gradient(180deg,rgba(8,3,24,.55) 0%,rgba(8,3,24,0) 35%,rgba(8,3,24,0) 55%,rgba(8,3,24,.75) 100%)}
 .ar-title{font-size:min(15vw,62px);font-weight:1000;font-weight:900;letter-spacing:.03em;line-height:.95;

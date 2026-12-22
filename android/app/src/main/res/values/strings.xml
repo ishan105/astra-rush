@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Astra Rush</string>
+    <string name="title_activity_main">Astra Rush</string>
+    <string name="package_name">com.decodingdharma.astrarush</string>
+    <string name="custom_url_scheme">com.decodingdharma.astrarush</string>
+</resources>

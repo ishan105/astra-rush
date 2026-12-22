@@ -7,10 +7,18 @@
     "dev": "vite --port 5174",
     "typecheck": "tsc --noEmit",
     "build": "vite build",
-    "preview": "vite preview --port 5174"
+    "preview": "vite preview --port 5174",
+    "cap:sync": "npm run build && npx cap sync android",
+    "cap:open": "npx cap open android"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
+  },
+  "dependencies": {
+    "@capacitor-community/admob": "^9.1.2",
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0"
   }
 }

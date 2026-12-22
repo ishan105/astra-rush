@@ -1091,13 +1091,16 @@ export class Renderer {
     const c = this.ctx;
     for (const t of e.floatingTexts) {
       const s = Math.max(0.35, this.scaleAt(t.z));
-      const x = this.sx(t.x, t.z);
-      const y = this.sy(t.z, t.y);
       const age = t.maxLife - t.life;
       const pop = age < 0.12 ? 0.6 + (age / 0.12) * 0.6 : age < 0.22 ? 1.2 - ((age - 0.12) / 0.1) * 0.2 : 1;
+      const fs = Math.max(6, Math.round(this.u * 0.1 * t.size * s * pop));
+      const halfEst = Math.min(this.w * 0.42, (t.text.length * fs * 0.34) + 14);
+      const rawX = this.sx(t.x, t.z);
+      const x = Math.max(halfEst, Math.min(this.w - halfEst, rawX));
+      const y = this.sy(t.z, t.y) - (t.z > 0.85 ? 24 : 0);
       const a = Math.min(1, t.life / 0.3);
       c.globalAlpha = a;
-      strokedText(c, t.text, x, y, this.u * 0.1 * t.size * s * pop, t.color, "rgba(20,0,20,0.9)");
+      strokedText(c, t.text, x, y, fs, t.color, "rgba(20,0,20,0.9)");
       c.globalAlpha = 1;
     }
   }
