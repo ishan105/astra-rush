@@ -24,11 +24,11 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Install dependencies & build web bundle
+      - name: Install dependencies & build Android web bundle
         run: |
           npm ci
           npm run typecheck
-          npm run build
+          npm run build:android
 
       - name: Sync Capacitor Android
         run: npx cap sync android
