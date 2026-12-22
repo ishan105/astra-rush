@@ -17,10 +17,12 @@ const REWARDED_ID: string = import.meta.env.VITE_ADMOB_REWARDED_ID || "ca-app-pu
 const INTERSTITIAL_ID: string = import.meta.env.VITE_ADMOB_INTERSTITIAL_ID || "ca-app-pub-3940256099942544/1033173712";
 const IS_TESTING = import.meta.env.VITE_ADMOB_TESTING !== "false";
 
-/** Interstitial pacing rules. */
-const INTERSTITIAL_EVERY_N_RUNS = 3;
-const INTERSTITIAL_MIN_GAP_MS = 60_000;
+/** Interstitial pacing rules (every 2nd run, 45s cooldown, 20s after rewarded). */
+const INTERSTITIAL_EVERY_N_RUNS = 2;
+const INTERSTITIAL_MIN_GAP_MS = 45_000;
 const REWARDED_TO_INTERSTITIAL_GAP_MS = 20_000;
+const WEB_INTERMISSION_MS = 4000;
+const ITCH_SUPPORT_URL = "https://ishan-2006.itch.io/astra-rush/purchase";
 
 const AD_DURATION_MS = 1200;
 const STYLE_ID = "ar-ad-style";
@@ -43,6 +45,12 @@ const CSS = `
   box-shadow:0 0 12px #ffcc33}
 .ar-ad-count{font-size:12px;font-weight:800;opacity:.85}
 .ar-ad-done{color:#4dff9a;font-weight:900;font-size:16px}
+.ar-ad-cta{display:block;width:100%;margin-top:14px;padding:12px 14px;border-radius:14px;border:2px solid #fff;
+  background:linear-gradient(180deg,#fff6c2 0%,#ffd34d 45%,#ff9a1a 100%);color:#3a1800;font-weight:900;font-size:14px;
+  text-decoration:none;box-shadow:0 4px 0 #8a4a00;cursor:pointer}
+.ar-ad-skip{margin-top:10px;padding:8px 16px;border-radius:99px;border:1px solid rgba(255,255,255,.25);
+  background:rgba(255,255,255,.08);color:#fff7e6;font-weight:800;font-size:12px;cursor:pointer}
+.ar-ad-skip:disabled{opacity:.45;cursor:default}
 @keyframes arAdFade{from{opacity:0}to{opacity:1}}
 @keyframes arAdPop{from{transform:scale(.7);opacity:0}to{transform:scale(1);opacity:1}}
 @keyframes arAdSpin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
@@ -153,7 +161,7 @@ export class RewardedAdService {
   async maybeShowInterstitial(): Promise<boolean> {
     if (this.noAds || this.busy) return false;
     const native = Capacitor.isNativePlatform();
-    if (!native && !isCrazyGamesEnv()) return false;
+    const cg = !native && isCrazyGamesEnv();
     const n = this.runsFinished;
     if (n < INTERSTITIAL_EVERY_N_RUNS || n % INTERSTITIAL_EVERY_N_RUNS !== 0) return false;
     if (n === this.lastInterstitialRun) return false;
@@ -164,10 +172,15 @@ export class RewardedAdService {
     this.busy = true;
     this.lastInterstitialRun = n;
     try {
-      if (!native) {
+      if (cg) {
         const shown = await this.showCrazyGamesAd("midgame");
         if (shown) this.lastInterstitialAt = Date.now();
         return shown;
+      }
+      if (!native) {
+        await this.showWebProIntermission();
+        this.lastInterstitialAt = Date.now();
+        return true;
       }
       await this.ensureNativeInit();
       await AdMob.prepareInterstitial({ adId: INTERSTITIAL_ID, isTesting: IS_TESTING });
@@ -202,6 +215,73 @@ export class RewardedAdService {
     } finally {
       await rewardHandle.remove();
     }
+  }
+
+  private showWebProIntermission(): Promise<void> {
+    injectStyle();
+    return new Promise<void>((resolve) => {
+      const backdrop = document.createElement("div");
+      backdrop.className = "ar-ad-backdrop";
+      const card = document.createElement("div");
+      card.className = "ar-ad-card";
+
+      const tag = document.createElement("div");
+      tag.className = "ar-ad-tag";
+      tag.textContent = "AD BREAK";
+      const icon = document.createElement("div");
+      icon.className = "ar-ad-icon";
+      icon.textContent = "👑";
+      const title = document.createElement("div");
+      title.className = "ar-ad-title";
+      title.textContent = "REMOVE ADS + GO PRO";
+      const sub = document.createElement("div");
+      sub.className = "ar-ad-sub";
+      sub.textContent = "Skip all breaks, unlock instant boosts & support Astra Rush!";
+      const bar = document.createElement("div");
+      bar.className = "ar-ad-bar";
+      const fill = document.createElement("div");
+      fill.className = "ar-ad-fill";
+      bar.appendChild(fill);
+
+      const cta = document.createElement("a");
+      cta.className = "ar-ad-cta";
+      cta.href = ITCH_SUPPORT_URL;
+      cta.target = "_blank";
+      cta.rel = "noopener noreferrer";
+      cta.textContent = "👑 REMOVE ADS — SUPPORT ON ITCH.IO";
+
+      const skip = document.createElement("button");
+      skip.type = "button";
+      skip.className = "ar-ad-skip";
+      skip.disabled = true;
+      skip.textContent = "Continue in 4s";
+
+      const finish = (): void => {
+        backdrop.remove();
+        resolve();
+      };
+      skip.addEventListener("click", finish);
+
+      card.append(tag, icon, title, sub, bar, cta, skip);
+      backdrop.appendChild(card);
+      backdrop.addEventListener("pointerdown", (e) => e.stopPropagation());
+      document.body.appendChild(backdrop);
+
+      const start = performance.now();
+      const step = (now: number): void => {
+        const t = Math.min(1, (now - start) / WEB_INTERMISSION_MS);
+        fill.style.width = `${(t * 100).toFixed(1)}%`;
+        const remain = Math.max(0, Math.ceil((WEB_INTERMISSION_MS - (now - start)) / 1000));
+        if (t < 1) {
+          skip.textContent = `Continue in ${remain}s`;
+          requestAnimationFrame(step);
+          return;
+        }
+        skip.disabled = false;
+        skip.textContent = "Continue →";
+      };
+      requestAnimationFrame(step);
+    });
   }
 
   private showWebMock(label: string): Promise<boolean> {
