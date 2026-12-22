@@ -1,8 +1,8 @@
 // ─────────────────────────────────────────────────────────────
 // ASTRA RUSH — juicy 3D-perspective Canvas2D renderer
 // ─────────────────────────────────────────────────────────────
-import { PLAYER_LINE_Z, type AstraRushEngine } from "./engine";
-import { WEAPON_LABELS, type Barrel, type Enemy, type Gate, type Projectile } from "./types";
+import { COMBO_DECAY, FEVER_DURATION, PLAYER_LINE_Z, type AstraRushEngine } from "./engine";
+import { getSkin, WEAPON_LABELS, type Barrel, type Enemy, type Gate, type Projectile, type SkinDef, type SkinId } from "./types";
 
 const DEPTH = 10; // world depth units spanned by z 0..1
 const FOCAL = 3;
@@ -37,6 +37,25 @@ const BOSS_LOOKS: Record<string, BossLook> = {
   Indrajit: { skin: "#2856b8", dark: "#0f2458", horn: "#d9f2ff", heads: 1 },
   Dashanana: { skin: "#c0163f", dark: "#5c0619", horn: "#fff1cc", heads: 10 },
 };
+
+/** Renderer-only extras per skin (legs / hair / weapon tint). */
+interface SkinExtras {
+  leg: string;
+  hair: string;
+  weapon: string;
+}
+
+const SKIN_EXTRAS: Record<SkinId, SkinExtras> = {
+  vanara: { leg: "#5a2a10", hair: "#3a1a08", weapon: "#ffe8a3" },
+  hanuman: { leg: "#7a1a08", hair: "#5a1a05", weapon: "#ffcc33" },
+  arjuna: { leg: "#1c2f4f", hair: "#1a1208", weapon: "#bff6ff" },
+  shiva: { leg: "#2a1450", hair: "#1a0e2e", weapon: "#e8dcff" },
+};
+
+function hash01(i: number, seed: number): number {
+  const v = Math.sin(i * 12.9898 + seed * 78.233) * 43758.5453;
+  return v - Math.floor(v);
+}
 
 function lookFor(name: string | undefined): BossLook {
   const base = (name ?? "").split(" ")[0] ?? "";
@@ -194,15 +213,119 @@ export class Renderer {
     items.sort((a, b) => a.z - b.z);
     for (const it of items) it.draw();
 
-    this.drawProjectiles(e.projectiles);
-    this.drawCrowd(e, t);
+    const skin = getSkin(e.meta.selectedSkin);
+    this.drawProjectiles(e.projectiles, skin, e.feverTimer > 0);
+    this.drawCrowd(e, t, skin);
     this.drawParticles(e);
     this.drawTexts(e);
     if (e.phase === "playing") this.drawSenaBadge(e);
     this.drawBanner(e);
 
     c.restore();
+    if (e.feverTimer > 0 && e.phase === "playing") this.drawFeverLines(e, t);
     this.drawVignettes(e, t);
+    if (e.phase === "playing") this.drawComboPill(e, t);
+  }
+
+  // ── Combo Fever FX ────────────────────────────────────────
+
+  /** Anime / mobile-ad style radial speed lines hugging the screen edges. */
+  private drawFeverLines(e: AstraRushEngine, t: number): void {
+    const c = this.ctx;
+    const age = FEVER_DURATION - e.feverTimer;
+    const a = Math.max(0, Math.min(1, age / 0.25, e.feverTimer / 0.5));
+    if (a <= 0.01) return;
+    const ocx = this.cx;
+    const ocy = this.h * 0.52;
+    const hw = this.w * 0.5;
+    const hh = this.h * 0.5;
+    const seed = Math.floor(t * 24);
+    const N = 60;
+    c.save();
+    c.globalCompositeOperation = "lighter";
+    for (let i = 0; i < N; i++) {
+      const r1 = hash01(i, seed);
+      const r2 = hash01(i + 101, seed);
+      if (r2 < 0.18) continue; // flicker gaps
+      const ang = (i / N) * TAU + (r1 - 0.5) * 0.09;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const kIn = 0.74 + r1 * 0.2;
+      const kOut = 1.35;
+      const ix = ocx + ca * hw * kIn;
+      const iy = ocy + sa * hh * kIn;
+      const ox = ocx + ca * hw * kOut;
+      const oy = ocy + sa * hh * kOut;
+      const wide = 2 + r2 * 9;
+      const px = -sa * wide;
+      const py = ca * wide;
+      c.globalAlpha = a * (0.22 + r2 * 0.4);
+      c.fillStyle = i % 3 === 0 ? "#ffcf5a" : "#ffffff";
+      c.beginPath();
+      c.moveTo(ix, iy);
+      c.lineTo(ox + px, oy + py);
+      c.lineTo(ox - px, oy - py);
+      c.closePath();
+      c.fill();
+    }
+    c.restore();
+  }
+
+  /** Live combo / Fever pill under the DOM HUD. */
+  private drawComboPill(e: AstraRushEngine, t: number): void {
+    const fever = e.feverTimer > 0;
+    if (!fever && e.combo < 2) return;
+    const c = this.ctx;
+    const x = this.cx;
+    const y = Math.max(132, this.h * 0.165);
+    const pop = 1 + e.comboPop * 0.22 + (fever ? Math.sin(t * 14) * 0.03 : 0);
+    const fs = Math.round(Math.max(14, Math.min(26, this.u * 0.075)) * pop);
+    const text = fever ? "🔥 FEVER ×2" : `🔥 ×${e.combo}`;
+    c.font = `900 ${fs}px ${FONT}`;
+    const tw = c.measureText(text).width;
+    const pw = tw + fs * 1.3;
+    const ph = fs * 1.55;
+    const left = x - pw / 2;
+    const top = y - ph / 2;
+    const ratio = fever ? e.feverTimer / FEVER_DURATION : Math.max(0, e.comboTimer / COMBO_DECAY);
+
+    if (fever) {
+      c.save();
+      c.globalCompositeOperation = "lighter";
+      this.drawGlow("#ff7a1a", x, y, pw * 0.85, 0.45 + Math.sin(t * 10) * 0.12);
+      c.restore();
+    }
+    c.fillStyle = "rgba(30,6,0,0.85)";
+    roundRectPath(c, left - 2, top - 2, pw + 4, ph + 4, ph / 2 + 2);
+    c.fill();
+    if (fever) {
+      const g = c.createLinearGradient(left, 0, left + pw, 0);
+      const sh = (t * 1.6) % 1;
+      g.addColorStop(0, "#ff3d1a");
+      g.addColorStop(Math.min(0.98, 0.15 + sh * 0.7), "#ffe066");
+      g.addColorStop(1, "#ff7a1a");
+      c.fillStyle = g;
+    } else {
+      c.fillStyle = "rgba(24,8,40,0.9)";
+    }
+    roundRectPath(c, left, top, pw, ph, ph / 2);
+    c.fill();
+    c.strokeStyle = fever ? "#ffffff" : "#ff9a2a";
+    c.lineWidth = 2;
+    c.stroke();
+    // decay / fever-remaining bar
+    const bw = pw - ph * 0.9;
+    const bh = Math.max(2, fs * 0.12);
+    const bx = x - bw / 2;
+    const by = top + ph - bh - fs * 0.14;
+    c.fillStyle = "rgba(0,0,0,0.35)";
+    c.fillRect(bx, by, bw, bh);
+    c.fillStyle = fever ? "#ffffff" : "#ffb02e";
+    c.fillRect(bx, by, bw * Math.min(1, ratio), bh);
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.fillStyle = fever ? "#3a0a00" : "#ffe7b8";
+    c.fillText(text, x, y - fs * 0.06);
   }
 
   // ── Environment ───────────────────────────────────────────
@@ -828,10 +951,27 @@ export class Renderer {
 
   // ── Projectiles ───────────────────────────────────────────
 
-  private drawProjectiles(list: readonly Projectile[]): void {
+  private drawProjectiles(list: readonly Projectile[], skin: SkinDef, fever: boolean): void {
     const c = this.ctx;
     c.save();
     c.globalCompositeOperation = "lighter";
+    // pass 1: skin-tinted glow trails (single style setup for the whole batch)
+    const trailLen = fever ? 0.12 : 0.075;
+    c.strokeStyle = skin.trailColor;
+    c.lineCap = "round";
+    c.globalAlpha = fever ? 0.6 : 0.42;
+    for (const p of list) {
+      const s = this.scaleAt(p.z);
+      const tz = p.z + trailLen;
+      c.lineWidth = Math.max(1.5, this.u * s * 0.026);
+      c.beginPath();
+      c.moveTo(this.sx(p.x - p.vx * trailLen * 0.4, tz), this.sy(tz, 0.09));
+      c.lineTo(this.sx(p.x, p.z), this.sy(p.z, 0.09));
+      c.stroke();
+    }
+    c.globalAlpha = 1;
+    c.lineCap = "butt";
+    // pass 2: weapon heads
     for (const p of list) {
       const s = this.scaleAt(p.z);
       const x = this.sx(p.x, p.z);
@@ -933,7 +1073,7 @@ export class Renderer {
     return slots;
   }
 
-  private drawCrowd(e: AstraRushEngine, t: number): void {
+  private drawCrowd(e: AstraRushEngine, t: number, skin: SkinDef): void {
     const n = Math.min(MAX_CROWD, Math.max(0, Math.round(e.sena)));
     if (n <= 0) return;
     const half = e.crowdHalfWidth;
@@ -948,11 +1088,11 @@ export class Renderer {
       const y = this.sy(wz);
       const size = 0.075 * this.u * s;
       const bounce = running ? Math.abs(Math.sin(t * 11 + sl.phase)) * size * 0.35 : Math.abs(Math.sin(t * 3 + sl.phase)) * size * 0.12;
-      this.drawWarrior(x, y, size, bounce, inv, t + sl.phase);
+      this.drawWarrior(x, y, size, bounce, inv, t + sl.phase, skin);
     }
   }
 
-  private drawWarrior(x: number, gy: number, s: number, bounce: number, ghost: boolean, t: number): void {
+  private drawWarrior(x: number, gy: number, s: number, bounce: number, ghost: boolean, t: number, skin: SkinDef): void {
     const c = this.ctx;
     // shadow
     c.fillStyle = "rgba(0,0,0,0.3)";
@@ -961,19 +1101,75 @@ export class Renderer {
     c.fill();
     if (ghost) c.globalAlpha = 0.55;
     const y = gy - bounce;
+    const ex = SKIN_EXTRAS[skin.id];
+    const lw = Math.max(1, s * 0.07);
+    const headY = y - s * 1.24;
+    const haloY = y - s * 1.32;
+
+    // divine aura behind premium skins
+    if (skin.id !== "vanara" && !ghost) {
+      c.save();
+      c.globalCompositeOperation = "lighter";
+      const flick = skin.id === "hanuman" ? 0.85 + Math.sin(t * 9) * 0.15 : 1;
+      this.drawGlow(skin.haloColor, x, haloY, s * 0.75 * flick, 0.32);
+      c.restore();
+    }
+
+    // Hanuman's curled tail (behind body)
+    if (skin.id === "hanuman") {
+      const sw = Math.sin(t * 6) * s * 0.08;
+      c.strokeStyle = skin.primaryColor;
+      c.lineWidth = Math.max(1, s * 0.09);
+      c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(x - s * 0.2, y - s * 0.55);
+      c.quadraticCurveTo(x - s * 0.75, y - s * 0.6 + sw, x - s * 0.62, y - s * 1.15 + sw);
+      c.quadraticCurveTo(x - s * 0.55, y - s * 1.35, x - s * 0.4, y - s * 1.2);
+      c.stroke();
+      c.lineCap = "butt";
+    }
+
     // legs
-    c.fillStyle = "#5a2a10";
+    c.fillStyle = ex.leg;
     const leg = Math.sin(t * 11) * s * 0.1;
     c.fillRect(x - s * 0.22, y - s * 0.5 + leg, s * 0.16, s * 0.5 - leg);
     c.fillRect(x + s * 0.06, y - s * 0.5 - leg, s * 0.16, s * 0.5 + leg);
+
     // halo
-    c.strokeStyle = "rgba(255,225,120,0.9)";
-    c.lineWidth = Math.max(1, s * 0.07);
-    c.beginPath();
-    c.arc(x, y - s * 1.32, s * 0.34, 0, TAU);
-    c.stroke();
-    // saffron tunic
-    c.fillStyle = "#ff8f1f";
+    c.strokeStyle = skin.haloColor;
+    c.lineWidth = lw;
+    if (skin.id === "shiva") {
+      // crescent-moon halo cradling the head (horns up)
+      c.fillStyle = skin.haloColor;
+      c.beginPath();
+      c.arc(x, haloY, s * 0.4, -Math.PI * 0.1, Math.PI * 1.1, false);
+      c.arc(x, haloY - s * 0.12, s * 0.33, Math.PI * 1.08, -Math.PI * 0.08, true);
+      c.closePath();
+      c.fill();
+    } else if (skin.id === "hanuman") {
+      // blazing sun-ring with flame spikes
+      c.lineWidth = lw * 1.3;
+      c.beginPath();
+      c.arc(x, haloY, s * 0.34, 0, TAU);
+      c.stroke();
+      c.fillStyle = skin.haloColor;
+      const spin = t * 2;
+      c.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = spin + (i / 8) * TAU;
+        c.moveTo(x + Math.cos(a - 0.14) * s * 0.36, haloY + Math.sin(a - 0.14) * s * 0.36);
+        c.lineTo(x + Math.cos(a) * s * 0.5, haloY + Math.sin(a) * s * 0.5);
+        c.lineTo(x + Math.cos(a + 0.14) * s * 0.36, haloY + Math.sin(a + 0.14) * s * 0.36);
+      }
+      c.fill();
+    } else {
+      c.beginPath();
+      c.arc(x, haloY, s * 0.34, 0, TAU);
+      c.stroke();
+    }
+
+    // tunic
+    c.fillStyle = skin.primaryColor;
     c.beginPath();
     c.moveTo(x - s * 0.36, y - s * 0.45);
     c.lineTo(x - s * 0.28, y - s * 1.05);
@@ -981,28 +1177,118 @@ export class Renderer {
     c.lineTo(x + s * 0.36, y - s * 0.45);
     c.closePath();
     c.fill();
-    // gold chest plate
-    c.fillStyle = "#ffd34d";
+    // chest plate
+    c.fillStyle = skin.accentColor;
     c.fillRect(x - s * 0.2, y - s * 1.0, s * 0.4, s * 0.22);
+
     // head
-    c.fillStyle = "#f1c27d";
+    c.fillStyle = skin.skinTone;
     c.beginPath();
-    c.arc(x, y - s * 1.24, s * 0.2, 0, TAU);
+    c.arc(x, headY, s * 0.2, 0, TAU);
     c.fill();
-    // gold mukut
-    c.fillStyle = "#ffcf2e";
-    c.beginPath();
-    c.moveTo(x - s * 0.2, y - s * 1.3);
-    c.lineTo(x, y - s * 1.62);
-    c.lineTo(x + s * 0.2, y - s * 1.3);
-    c.closePath();
-    c.fill();
-    // bow
-    c.strokeStyle = "#ffe8a3";
-    c.lineWidth = Math.max(1, s * 0.07);
-    c.beginPath();
-    c.arc(x + s * 0.34, y - s * 0.95, s * 0.34, -Math.PI * 0.55, Math.PI * 0.55);
-    c.stroke();
+
+    // crown / headgear
+    switch (skin.id) {
+      case "vanara":
+        c.fillStyle = "#ffcf2e";
+        c.beginPath();
+        c.moveTo(x - s * 0.2, y - s * 1.3);
+        c.lineTo(x, y - s * 1.62);
+        c.lineTo(x + s * 0.2, y - s * 1.3);
+        c.closePath();
+        c.fill();
+        break;
+      case "hanuman":
+        // tall three-tier gold mukut with vermilion jewel
+        c.fillStyle = skin.accentColor;
+        c.beginPath();
+        c.moveTo(x - s * 0.22, y - s * 1.3);
+        c.lineTo(x - s * 0.17, y - s * 1.52);
+        c.lineTo(x - s * 0.08, y - s * 1.44);
+        c.lineTo(x, y - s * 1.74);
+        c.lineTo(x + s * 0.08, y - s * 1.44);
+        c.lineTo(x + s * 0.17, y - s * 1.52);
+        c.lineTo(x + s * 0.22, y - s * 1.3);
+        c.closePath();
+        c.fill();
+        c.fillStyle = "#ff2d1a";
+        c.beginPath();
+        c.arc(x, y - s * 1.4, s * 0.045, 0, TAU);
+        c.fill();
+        break;
+      case "arjuna":
+        // silver diadem band + crest feather
+        c.fillStyle = skin.accentColor;
+        c.fillRect(x - s * 0.21, y - s * 1.36, s * 0.42, s * 0.07);
+        c.beginPath();
+        c.moveTo(x - s * 0.06, y - s * 1.36);
+        c.lineTo(x, y - s * 1.56);
+        c.lineTo(x + s * 0.06, y - s * 1.36);
+        c.closePath();
+        c.fill();
+        c.strokeStyle = skin.primaryColor;
+        c.lineWidth = lw;
+        c.beginPath();
+        c.moveTo(x + s * 0.08, y - s * 1.4);
+        c.quadraticCurveTo(x + s * 0.26, y - s * 1.6, x + s * 0.18, y - s * 1.75);
+        c.stroke();
+        break;
+      case "shiva":
+        // jata topknot
+        c.fillStyle = ex.hair;
+        c.beginPath();
+        c.ellipse(x, y - s * 1.46, s * 0.12, s * 0.15, 0, 0, TAU);
+        c.fill();
+        c.fillStyle = skin.accentColor;
+        c.fillRect(x - s * 0.1, y - s * 1.38, s * 0.2, s * 0.04);
+        break;
+    }
+
+    // weapon
+    c.strokeStyle = ex.weapon;
+    c.lineWidth = lw;
+    switch (skin.id) {
+      case "vanara":
+      case "arjuna":
+        c.beginPath();
+        c.arc(x + s * 0.34, y - s * 0.95, s * 0.34, -Math.PI * 0.55, Math.PI * 0.55);
+        c.stroke();
+        if (skin.id === "arjuna") {
+          // Gandiva string
+          c.strokeStyle = "rgba(191,246,255,0.7)";
+          c.lineWidth = Math.max(0.6, lw * 0.4);
+          c.beginPath();
+          c.moveTo(x + s * 0.28, y - s * 1.27);
+          c.lineTo(x + s * 0.28, y - s * 0.63);
+          c.stroke();
+        }
+        break;
+      case "hanuman": {
+        // gada
+        c.strokeStyle = "#7a3a10";
+        c.beginPath();
+        c.moveTo(x + s * 0.3, y - s * 0.55);
+        c.lineTo(x + s * 0.42, y - s * 1.15);
+        c.stroke();
+        c.fillStyle = skin.accentColor;
+        c.beginPath();
+        c.arc(x + s * 0.44, y - s * 1.22, s * 0.14, 0, TAU);
+        c.fill();
+        break;
+      }
+      case "shiva": {
+        // trishula
+        const tx = x + s * 0.38;
+        c.beginPath();
+        c.moveTo(tx, y - s * 0.4);
+        c.lineTo(tx, y - s * 1.55);
+        c.moveTo(tx - s * 0.13, y - s * 1.5);
+        c.quadraticCurveTo(tx - s * 0.13, y - s * 1.32, tx, y - s * 1.3);
+        c.quadraticCurveTo(tx + s * 0.13, y - s * 1.32, tx + s * 0.13, y - s * 1.5);
+        c.stroke();
+        break;
+      }
+    }
     c.globalAlpha = 1;
   }
 
@@ -1140,6 +1426,7 @@ export class Renderer {
     edge("255,200,60", e.goldFlash * 0.5);
     if (e.overdriveTimer > 0) edge("255,190,40", 0.35 + Math.sin(t * 10) * 0.1);
     if (e.invulnTimer > 0) edge("90,255,160", 0.35);
+    if (e.feverTimer > 0 && e.phase === "playing") edge("255,110,20", 0.26 + Math.sin(t * 12) * 0.08);
   }
 }
 

@@ -108,6 +108,91 @@ export interface FloatingText {
   size: number;
 }
 
+export type SkinId = "vanara" | "hanuman" | "arjuna" | "shiva";
+
+export interface SkinDef {
+  id: SkinId;
+  name: string;
+  icon: string;
+  /** tunic / main body colour */
+  primaryColor: string;
+  /** chest plate, crown, weapon trim */
+  accentColor: string;
+  /** halo / aura ring */
+  haloColor: string;
+  /** projectile glow trail */
+  trailColor: string;
+  /** warrior skin tone */
+  skinTone: string;
+  /** 0 = free starter skin */
+  unlockCoins: number;
+  /** can be unlocked by watching a rewarded ad */
+  adUnlockable: boolean;
+}
+
+export const SKINS: readonly SkinDef[] = [
+  {
+    id: "vanara",
+    name: "VANARA",
+    icon: "🐒",
+    primaryColor: "#ff8f1f",
+    accentColor: "#ffd34d",
+    haloColor: "#ffe178",
+    trailColor: "#ffd34d",
+    skinTone: "#f1c27d",
+    unlockCoins: 0,
+    adUnlockable: false,
+  },
+  {
+    id: "hanuman",
+    name: "HANUMAN",
+    icon: "🔱",
+    primaryColor: "#ff3d1a",
+    accentColor: "#ffcc33",
+    haloColor: "#ffb02e",
+    trailColor: "#ff5a1f",
+    skinTone: "#f08a4b",
+    unlockCoins: 150,
+    adUnlockable: true,
+  },
+  {
+    id: "arjuna",
+    name: "ARJUNA",
+    icon: "🏹",
+    primaryColor: "#1fb8ff",
+    accentColor: "#dfe8f2",
+    haloColor: "#7fe8ff",
+    trailColor: "#5ff2ff",
+    skinTone: "#f1c27d",
+    unlockCoins: 300,
+    adUnlockable: false,
+  },
+  {
+    id: "shiva",
+    name: "SHIVA",
+    icon: "🌙",
+    primaryColor: "#7b2cff",
+    accentColor: "#c9a8ff",
+    haloColor: "#d9c2ff",
+    trailColor: "#c77dff",
+    skinTone: "#8fb4e6",
+    unlockCoins: 600,
+    adUnlockable: false,
+  },
+];
+
+export const SKIN_IDS: readonly SkinId[] = SKINS.map((s) => s.id);
+
+export function isSkinId(v: unknown): v is SkinId {
+  return typeof v === "string" && (SKIN_IDS as readonly string[]).includes(v);
+}
+
+export function getSkin(id: SkinId): SkinDef {
+  const s = SKINS.find((k) => k.id === id) ?? SKINS[0];
+  if (!s) throw new Error("SKINS is empty");
+  return s;
+}
+
 export interface MetaProgress {
   coins: number;
   stage: number;
@@ -116,6 +201,8 @@ export interface MetaProgress {
   fireRateLvl: number;
   damageLvl: number;
   muted: boolean;
+  selectedSkin: SkinId;
+  unlockedSkins: SkinId[];
 }
 
 export interface WeaponLabel {

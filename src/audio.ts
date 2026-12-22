@@ -264,6 +264,22 @@ export function playCoin(): void {
   tone(c, { freq: 1975.5, dur: 0.14, type: "square", vol: 0.04, delay: 0.06 });
 }
 
+export function playFeverStart(): void {
+  const c = live("fever", 0.5);
+  if (!c) return;
+  // taiko thump + rising whoosh + bright pentatonic run
+  tone(c, { freq: 140, freqEnd: 45, dur: 0.35, type: "sine", vol: 0.35 });
+  noise(c, { dur: 0.2, vol: 0.18, filter: "lowpass", freq: 900, freqEnd: 120 });
+  noise(c, { dur: 0.55, vol: 0.09, freq: 500, freqEnd: 9000, q: 1.2, delay: 0.05 });
+  const run = [587.33, 659.25, 880, 987.77, 1174.66, 1318.5, 1760];
+  run.forEach((n, i) => {
+    tone(c, { freq: n, dur: 0.12, type: "square", vol: 0.035, delay: 0.08 + i * 0.04 });
+    tone(c, { freq: n * 2, dur: 0.1, type: "triangle", vol: 0.04, delay: 0.08 + i * 0.04 });
+  });
+  tone(c, { freq: 1760, dur: 0.45, type: "triangle", vol: 0.08, delay: 0.38 });
+  tone(c, { freq: 2637, dur: 0.4, type: "sine", vol: 0.04, delay: 0.4 });
+}
+
 export function playOverdrive(): void {
   const c = live("od", 0.3);
   if (!c) return;

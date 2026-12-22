@@ -3,10 +3,15 @@
 // ─────────────────────────────────────────────────────────────
 import type { AstraRushEngine } from "./engine";
 import { describeUpgrade, getUpgradeCost, getUpgradeLevel, MAX_UPGRADE_LVL } from "./storage";
-import { BOSS_NAMES, WEAPON_LABELS, type MetaProgress, type UpgradeKind } from "./types";
+import { BOSS_NAMES, SKINS, WEAPON_LABELS, type MetaProgress, type SkinId, type UpgradeKind } from "./types";
+
+export type ShareButtonState = "idle" | "busy" | "shared" | "downloaded" | "error";
 
 export interface UIHandlers {
   onPlay(doubleSena: boolean): void;
+  /** tap on a skin tile: select / buy with coins / watch ad (Hanuman) */
+  onSkin(id: SkinId): void;
+  onShare(victory: boolean): void;
   onUpgrade(kind: UpgradeKind): void;
   onNextStage(): void;
   onTripleCoins(): void;
@@ -73,6 +78,25 @@ const CSS = `
 .ar-h1.gold{color:#ffe066}
 .ar-h1.red{color:#ff5c7a;text-shadow:0 4px 0 #3a0010,0 0 20px rgba(255,40,80,.6)}
 .ar-reward{font-size:30px;font-weight:900;color:#ffd34d;text-shadow:0 3px 0 #4a1a00}
+.ar-skins-wrap{width:100%;max-width:420px;display:flex;flex-direction:column;gap:4px;pointer-events:auto}
+.ar-skins-label{font-size:10px;font-weight:900;letter-spacing:.18em;color:#ffcf7a;text-align:left;padding-left:4px;text-shadow:0 1px 2px #000}
+.ar-skins{display:flex;gap:6px}
+.ar-skin{flex:1;min-width:0;border-radius:12px;padding:5px 2px;background:linear-gradient(180deg,rgba(40,14,64,.92),rgba(16,6,30,.94));border:1.5px solid var(--sk)!important;
+  color:#fff7e6;display:flex;flex-direction:column;align-items:center;gap:1px;box-shadow:0 3px 0 rgba(0,0,0,.45)}
+.ar-skin:active{transform:translateY(2px);box-shadow:0 1px 0 rgba(0,0,0,.45)}
+.ar-skin .ic{font-size:18px;line-height:1.1}
+.ar-skin .nm{font-size:9px;font-weight:900;letter-spacing:.04em;color:var(--sk);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.ar-skin .st{margin-top:2px;font-size:9px;font-weight:900;padding:2px 6px;border-radius:99px;background:rgba(255,255,255,.14);white-space:nowrap}
+.ar-skin.on{box-shadow:0 3px 0 rgba(0,0,0,.45),0 0 14px var(--sk),inset 0 0 12px var(--sk)}
+.ar-skin.on .st{background:var(--sk);color:#1a0a00}
+.ar-skin.buy .st{background:linear-gradient(180deg,#ffe066,#ff9a1a);color:#3a1800}
+.ar-skin.ad .st{background:linear-gradient(180deg,#2ef58a,#0fa860);color:#fff}
+.ar-skin.poor{filter:saturate(.45) brightness(.75)}
+.ar-skin:disabled{opacity:.5}
+.ar-share{min-width:min(70vw,270px);padding:11px 20px;border-radius:16px;font-size:14px;font-weight:900;color:#fff;letter-spacing:.04em;
+  background:linear-gradient(90deg,#feda75,#fa7e1e 25%,#d62976 55%,#962fbf 80%,#4f5bd5);border:2px solid #ffe3f3!important;box-shadow:0 5px 0 #4a0a3a,0 0 18px rgba(214,41,118,.5)}
+.ar-share:active{transform:translateY(3px);box-shadow:0 2px 0 #4a0a3a}
+.ar-share:disabled{opacity:.6}
 .ar-burst{font-size:64px;animation:arSpin 4s linear infinite;filter:drop-shadow(0 0 20px rgba(255,210,80,.9))}
 @keyframes arPulse{from{transform:scale(1)}to{transform:scale(1.05)}}
 @keyframes arWiggle{0%,100%{transform:rotate(0) scale(1)}10%{transform:rotate(-6deg) scale(1.06)}20%{transform:rotate(6deg) scale(1.06)}30%{transform:rotate(0) scale(1)}}
@@ -87,6 +111,13 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""):
   if (text) e.textContent = text;
   return e;
 }
+
+interface SkinRefs {
+  btn: HTMLButtonElement;
+  st: HTMLElement;
+}
+
+const SHARE_LABEL = "📸 SHARE REEL CARD";
 
 interface CardRefs {
   btn: HTMLButtonElement;
@@ -120,6 +151,9 @@ export class GameUI {
   private readonly menuCoins: HTMLDivElement;
   private readonly cards = new Map<UpgradeKind, CardRefs>();
   private readonly doubleBtn: HTMLButtonElement;
+  private readonly skinBtns = new Map<SkinId, SkinRefs>();
+  private readonly shareBtns: HTMLButtonElement[] = [];
+  private shareResetTimer = 0;
 
   private readonly victory: HTMLDivElement;
   private readonly victoryTitle: HTMLDivElement;
@@ -186,6 +220,23 @@ export class GameUI {
       cardsWrap.appendChild(btn);
       this.cards.set(up.kind, { btn, lv, val, cost });
     }
+    const skinsWrap = el("div", "ar-skins-wrap");
+    const skinsLabel = el("div", "ar-skins-label", "🎭 SKINS");
+    const skinsRow = el("div", "ar-skins");
+    for (const sk of SKINS) {
+      const btn = el("button", "ar-skin");
+      btn.style.setProperty("--sk", sk.primaryColor);
+      const ic = el("div", "ic", sk.icon);
+      const nm = el("div", "nm", sk.name);
+      const st = el("div", "st");
+      btn.append(ic, nm, st);
+      btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+      btn.addEventListener("click", () => h.onSkin(sk.id));
+      skinsRow.appendChild(btn);
+      this.skinBtns.set(sk.id, { btn, st });
+    }
+    skinsWrap.append(skinsLabel, skinsRow);
+
     const play = el("button", "ar-big", "SWIPE TO PLAY");
     play.addEventListener("pointerdown", (e) => e.stopPropagation());
     play.addEventListener("click", () => h.onPlay(false));
@@ -193,7 +244,15 @@ export class GameUI {
     this.doubleBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.doubleBtn.addEventListener("click", () => h.onPlay(true));
     const hint = el("div", "ar-hint", "Drag / ← → to steer • Shoot gates to power them up");
-    this.menu.append(title, sub, this.menuInfo, spacer, this.menuCoins, cardsWrap, play, this.doubleBtn, hint);
+    this.menu.append(title, sub, this.menuInfo, spacer, this.menuCoins, skinsWrap, cardsWrap, play, this.doubleBtn, hint);
+
+    const makeShare = (victory: boolean): HTMLButtonElement => {
+      const b = el("button", "ar-share", SHARE_LABEL);
+      b.addEventListener("pointerdown", (e) => e.stopPropagation());
+      b.addEventListener("click", () => h.onShare(victory));
+      this.shareBtns.push(b);
+      return b;
+    };
 
     // ── Victory
     this.victory = el("div", "ar-overlay blocking");
@@ -206,7 +265,7 @@ export class GameUI {
     next.addEventListener("click", () => h.onNextStage());
     this.tripleBtn = el("button", "ar-ad", "🎬 AD: ×3 COINS");
     this.tripleBtn.addEventListener("click", () => h.onTripleCoins());
-    this.victory.append(vb, this.victoryTitle, this.victorySub, vLabel, this.victoryReward, this.tripleBtn, next);
+    this.victory.append(vb, this.victoryTitle, this.victorySub, vLabel, this.victoryReward, this.tripleBtn, next, makeShare(true));
 
     // ── Defeat
     this.defeat = el("div", "ar-overlay blocking");
@@ -218,7 +277,7 @@ export class GameUI {
     retry.addEventListener("click", () => h.onRetry());
     const toMenu = el("button", "ar-link", "Upgrades & Menu");
     toMenu.addEventListener("click", () => h.onMenu());
-    this.defeat.append(dTitle, this.defeatSub, this.reviveBtn, retry, toMenu);
+    this.defeat.append(dTitle, this.defeatSub, this.reviveBtn, retry, makeShare(false), toMenu);
 
     this.root.append(this.hud, this.overdriveBtn, this.menu, this.victory, this.defeat);
     host.appendChild(this.root);
@@ -285,6 +344,49 @@ export class GameUI {
       refs.cost.textContent = maxed ? "MAX" : `🪙 ${cost}`;
       refs.btn.classList.toggle("off", maxed || meta.coins < cost);
     }
+    this.refreshSkins(meta);
+  }
+
+  private refreshSkins(meta: MetaProgress): void {
+    for (const sk of SKINS) {
+      const refs = this.skinBtns.get(sk.id);
+      if (!refs) continue;
+      const unlocked = meta.unlockedSkins.includes(sk.id);
+      const active = meta.selectedSkin === sk.id;
+      const affordable = meta.coins >= sk.unlockCoins;
+      const viaAd = !unlocked && sk.adUnlockable && !affordable;
+      const b = refs.btn;
+      b.classList.toggle("on", active);
+      b.classList.toggle("ad", viaAd);
+      b.classList.toggle("buy", !unlocked && !viaAd);
+      b.classList.toggle("poor", !unlocked && !viaAd && !affordable);
+      if (active) refs.st.textContent = "✓ ON";
+      else if (unlocked) refs.st.textContent = "SELECT";
+      else if (viaAd) refs.st.textContent = "🎬 AD";
+      else refs.st.textContent = `🪙 ${sk.unlockCoins}`;
+    }
+  }
+
+  /** Visual feedback on the Victory/Defeat share buttons. */
+  setShareState(state: ShareButtonState): void {
+    window.clearTimeout(this.shareResetTimer);
+    const label =
+      state === "busy"
+        ? "⏳ CREATING CARD…"
+        : state === "shared"
+          ? "✓ SHARED!"
+          : state === "downloaded"
+            ? "✓ CARD SAVED!"
+            : state === "error"
+              ? "⚠ SHARE FAILED"
+              : SHARE_LABEL;
+    for (const b of this.shareBtns) {
+      b.textContent = label;
+      b.disabled = state === "busy";
+    }
+    if (state !== "idle" && state !== "busy") {
+      this.shareResetTimer = window.setTimeout(() => this.setShareState("idle"), 2200);
+    }
   }
 
   showVictory(stage: number, bossName: string, coins: number): void {
@@ -294,6 +396,7 @@ export class GameUI {
     this.victoryReward.textContent = `🪙 ${coins}`;
     this.tripleBtn.disabled = false;
     this.tripleBtn.textContent = "🎬 AD: ×3 COINS";
+    this.setShareState("idle");
     this.victory.classList.add("show");
   }
 
@@ -310,12 +413,14 @@ export class GameUI {
     this.defeatSub.innerHTML = `Stage <b>${stage}</b> • <b>${Math.round(progress * 100)}%</b> to the Asura King`;
     this.reviveBtn.style.display = canRevive ? "" : "none";
     this.reviveBtn.disabled = false;
+    this.setShareState("idle");
     this.defeat.classList.add("show");
   }
 
   setAdButtonsBusy(busy: boolean): void {
     this.doubleBtn.disabled = busy;
     this.reviveBtn.disabled = busy;
+    for (const refs of this.skinBtns.values()) refs.btn.disabled = busy;
     if (busy) this.tripleBtn.disabled = true;
   }
 

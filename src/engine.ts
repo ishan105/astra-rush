@@ -49,6 +49,13 @@ const MAX_PARTICLES = 700;
 const MAX_TEXTS = 40;
 const BOSS_STOP_Z = 0.6;
 
+export const COMBO_DECAY = 2.6;
+export const FEVER_THRESHOLD = 15;
+export const FEVER_DURATION = 6;
+export const FEVER_COOLDOWN = 3;
+const FEVER_FIRE_MULT = 1.35;
+const FEVER_COIN_MULT = 2;
+
 function rand(a: number, b: number): number {
   return a + Math.random() * (b - a);
 }
@@ -121,6 +128,18 @@ export class AstraRushEngine {
   reviveUsed = false;
   overdriveUsed = false;
 
+  // ── Combo Fever ──
+  combo = 0;
+  maxCombo = 0;
+  /** seconds left before the combo decays to 0 */
+  comboTimer = 0;
+  /** 0..1 pop pulse when the combo increments (HUD pill) */
+  comboPop = 0;
+  /** seconds of Fever remaining (> 0 = Fever active) */
+  feverTimer = 0;
+  /** lockout after Fever ends before it can re-trigger */
+  feverCooldown = 0;
+
   private fireTimer = 0;
   private spawnTimer = 0;
   private spawnIndex = 0;
@@ -158,6 +177,10 @@ export class AstraRushEngine {
     return this.boss ? clamp(this.boss.hp / this.boss.maxHp, 0, 1) : 0;
   }
 
+  get isFever(): boolean {
+    return this.feverTimer > 0;
+  }
+
   get crowdHalfWidth(): number {
     return 0.05 + Math.sqrt(Math.min(Math.max(this.sena, 1), 48)) * 0.028;
   }
@@ -193,6 +216,7 @@ export class AstraRushEngine {
     this.kills = 0;
     this.reviveUsed = false;
     this.overdriveUsed = false;
+    this.resetCombo(true);
     this.fireTimer = 0;
     this.spawnTimer = 1.0;
     this.spawnIndex = 0;
@@ -215,6 +239,7 @@ export class AstraRushEngine {
     this.boss = null;
     this.banner = null;
     this.overdriveTimer = 0;
+    this.resetCombo(false);
     this.endTimer = -1;
     this.pendingPhase = null;
   }
@@ -246,6 +271,8 @@ export class AstraRushEngine {
     this.sena = clamp(Math.max(0, this.sena) + 20, 1, MAX_SENA);
     this.senaPop = 1;
     this.invulnTimer = 2;
+    this.combo = 0;
+    this.comboTimer = 0;
     this.phase = "playing";
     this.endTimer = -1;
     this.pendingPhase = null;
@@ -274,6 +301,7 @@ export class AstraRushEngine {
     this.hitFlash = Math.max(0, this.hitFlash - dt * 3);
     this.goldFlash = Math.max(0, this.goldFlash - dt * 2);
     this.senaPop = Math.max(0, this.senaPop - dt * 4);
+    this.comboPop = Math.max(0, this.comboPop - dt * 5);
     this.critTextCooldown -= dt;
 
     if (this.banner) {
@@ -303,6 +331,7 @@ export class AstraRushEngine {
     this.scroll += this.worldSpeed * dt;
     this.overdriveTimer = Math.max(0, this.overdriveTimer - dt);
     this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    this.updateCombo(dt);
     if (!this.bossSpawned) this.progress = clamp(this.runTime / this.stageLength, 0, 1);
 
     this.updateSpawner(dt);
@@ -532,6 +561,7 @@ export class AstraRushEngine {
     const spec = WEAPON_SPECS[w];
     let interval = spec.interval / getFireRateMultiplier(this.meta);
     if (this.overdriveTimer > 0) interval /= 2.5;
+    if (this.feverTimer > 0) interval /= FEVER_FIRE_MULT;
     this.fireTimer -= dt;
     if (this.fireTimer > 0) return;
     this.fireTimer += interval;
@@ -678,6 +708,7 @@ export class AstraRushEngine {
       this.addText(gx, g.z, "FLIP!", "#4dff9a", 1.1);
       this.burst(gx, g.z, "#4dff9a", 18, 0.5, 0.3);
       sfx.playGateGood();
+      this.bumpCombo();
     } else {
       sfx.playGateTick(g.ticks);
     }
@@ -694,6 +725,7 @@ export class AstraRushEngine {
     this.ring(b.x, b.z, "#ffe066", 0.6);
     this.screenShake = Math.max(this.screenShake, 0.25);
     sfx.playBarrelBreak();
+    this.bumpCombo();
     switch (b.rewardType) {
       case "weapon": {
         const w = b.weaponReward ?? "agneyastra";
@@ -712,7 +744,7 @@ export class AstraRushEngine {
         break;
       }
       case "coins": {
-        const a = b.amount ?? 10;
+        const a = (b.amount ?? 10) * this.coinMult;
         this.runCoins += a;
         this.addText(b.x, b.z, `+${a} 🪙`, "#ffd34d", 1.2);
         sfx.playCoin();
@@ -731,7 +763,8 @@ export class AstraRushEngine {
     if (e.isBoss) this.killBoss(e);
     else {
       this.kills++;
-      this.runCoins += e.brute ? 3 : 1;
+      this.runCoins += (e.brute ? 3 : 1) * this.coinMult;
+      this.bumpCombo();
       this.burst(e.x, e.z, "#ff3b5c", e.brute ? 22 : 12, e.brute ? 0.7 : 0.45, 0.06);
       this.burst(e.x, e.z, "#ffd34d", 6, 0.35, 0.06);
       if (e.brute) {
@@ -902,6 +935,57 @@ export class AstraRushEngine {
     }
   }
 
+  // ── Combo Fever ───────────────────────────────────────────
+
+  private get coinMult(): number {
+    return this.feverTimer > 0 ? FEVER_COIN_MULT : 1;
+  }
+
+  private resetCombo(includeMax: boolean): void {
+    this.combo = 0;
+    this.comboTimer = 0;
+    this.comboPop = 0;
+    this.feverTimer = 0;
+    this.feverCooldown = 0;
+    if (includeMax) this.maxCombo = 0;
+  }
+
+  private bumpCombo(): void {
+    if (this.phase !== "playing" || this.endTimer >= 0) return;
+    this.combo++;
+    this.comboTimer = COMBO_DECAY;
+    this.comboPop = 1;
+    if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+    if (this.combo >= FEVER_THRESHOLD && this.feverTimer <= 0 && this.feverCooldown <= 0) this.startFever();
+  }
+
+  private startFever(): void {
+    this.feverTimer = FEVER_DURATION;
+    this.goldFlash = Math.max(this.goldFlash, 0.8);
+    this.screenShake = Math.max(this.screenShake, 0.35);
+    this.ring(this.playerX, PLAYER_LINE_Z, "#ff7a1a", 1.2);
+    this.ring(this.playerX, PLAYER_LINE_Z, "#ffe066", 0.8);
+    this.addText(this.playerX, PLAYER_LINE_Z - 0.06, `🔥 FEVER ×${this.combo}!`, "#ffb02e", 1.6);
+    this.showBanner("🔥 COMBO FEVER 🔥", "FASTER FIRE • ×2 COINS", "#ffb02e", 1.4);
+    sfx.playFeverStart();
+  }
+
+  private updateCombo(dt: number): void {
+    if (this.feverTimer > 0) {
+      this.feverTimer = Math.max(0, this.feverTimer - dt);
+      if (this.feverTimer <= 0) this.feverCooldown = FEVER_COOLDOWN;
+    } else if (this.feverCooldown > 0) {
+      this.feverCooldown = Math.max(0, this.feverCooldown - dt);
+    }
+    if (this.combo > 0) {
+      this.comboTimer -= dt;
+      if (this.comboTimer <= 0) {
+        this.combo = 0;
+        this.comboTimer = 0;
+      }
+    }
+  }
+
   // ── Helpers ───────────────────────────────────────────────
 
   private changeSena(delta: number): void {
@@ -916,6 +1000,7 @@ export class AstraRushEngine {
     this.screenShake = 0.9;
     this.hitFlash = 1;
     this.overdriveTimer = 0;
+    this.feverTimer = 0;
     this.endTimer = 0.7;
     this.pendingPhase = "defeat";
   }

@@ -1,4 +1,4 @@
-import type { MetaProgress, UpgradeKind } from "./types";
+import { getSkin, isSkinId, type MetaProgress, type SkinId, type UpgradeKind } from "./types";
 
 const STORAGE_KEY = "astra_rush_meta_v1";
 
@@ -13,7 +13,19 @@ export function defaultMeta(): MetaProgress {
     fireRateLvl: 0,
     damageLvl: 0,
     muted: false,
+    selectedSkin: "vanara",
+    unlockedSkins: ["vanara"],
   };
+}
+
+function parseUnlocked(v: unknown): SkinId[] {
+  const out: SkinId[] = ["vanara"];
+  if (Array.isArray(v)) {
+    for (const item of v) {
+      if (isSkinId(item) && !out.includes(item)) out.push(item);
+    }
+  }
+  return out;
 }
 
 function num(v: unknown, fallback: number, min: number, max: number): number {
@@ -29,7 +41,12 @@ export function loadMeta(): MetaProgress {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return d;
     const o = parsed as Record<string, unknown>;
+    const unlockedSkins = parseUnlocked(o["unlockedSkins"]);
+    const sel = o["selectedSkin"];
+    const selectedSkin: SkinId = isSkinId(sel) && unlockedSkins.includes(sel) ? sel : "vanara";
     return {
+      selectedSkin,
+      unlockedSkins,
       coins: num(o["coins"], d.coins, 0, 1e12),
       stage: num(o["stage"], d.stage, 1, 9999),
       bestSena: num(o["bestSena"], d.bestSena, 0, 999),
@@ -94,6 +111,38 @@ export function tryPurchaseUpgrade(meta: MetaProgress, kind: UpgradeKind): boole
   }
   saveMeta(meta);
   return true;
+}
+
+// ── Skins ───────────────────────────────────────────────────
+
+export function isSkinUnlocked(meta: MetaProgress, id: SkinId): boolean {
+  return meta.unlockedSkins.includes(id);
+}
+
+/** Grants a skin (no cost check — used for ad rewards & after purchase). */
+export function unlockSkin(meta: MetaProgress, id: SkinId): boolean {
+  if (meta.unlockedSkins.includes(id)) return false;
+  meta.unlockedSkins.push(id);
+  saveMeta(meta);
+  return true;
+}
+
+/** Equips an already-unlocked skin. */
+export function selectSkin(meta: MetaProgress, id: SkinId): boolean {
+  if (!meta.unlockedSkins.includes(id)) return false;
+  meta.selectedSkin = id;
+  saveMeta(meta);
+  return true;
+}
+
+/** Spends coins to unlock a skin, then equips it. */
+export function tryPurchaseSkin(meta: MetaProgress, id: SkinId): boolean {
+  if (isSkinUnlocked(meta, id)) return selectSkin(meta, id);
+  const cost = getSkin(id).unlockCoins;
+  if (meta.coins < cost) return false;
+  meta.coins -= cost;
+  unlockSkin(meta, id);
+  return selectSkin(meta, id);
 }
 
 // ── Stat calculators ────────────────────────────────────────

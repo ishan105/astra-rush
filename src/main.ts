@@ -5,8 +5,9 @@ import { rewardedAds } from "./ads";
 import * as sfx from "./audio";
 import { AstraRushEngine } from "./engine";
 import { Renderer } from "./renderer";
-import { loadMeta, saveMeta, tryPurchaseUpgrade } from "./storage";
-import { BOSS_NAMES, type GamePhase, type UpgradeKind } from "./types";
+import { prepareScoreCard, shareScoreCard, type ShareStats } from "./share";
+import { loadMeta, saveMeta, selectSkin, tryPurchaseSkin, tryPurchaseUpgrade, unlockSkin } from "./storage";
+import { BOSS_NAMES, getSkin, type GamePhase, type SkinId, type UpgradeKind } from "./types";
 import { GameUI } from "./ui";
 
 const canvasEl = document.getElementById("game");
@@ -25,6 +26,7 @@ let bankedThisRun = 0;
 let victoryBase = 0;
 let victoryTripled = false;
 let lastPhase: GamePhase = engine.phase;
+let shareBusy = false;
 
 // ── Flow helpers ────────────────────────────────────────────
 
@@ -71,9 +73,67 @@ function goToMenu(): void {
   ui.showMenu(meta);
 }
 
+function bossNameFor(stage: number): string {
+  return BOSS_NAMES[(Math.max(1, stage) - 1) % BOSS_NAMES.length] ?? "Asura King";
+}
+
+function shareStats(victory: boolean): ShareStats {
+  const skin = getSkin(meta.selectedSkin);
+  return {
+    stage: engine.stage,
+    bossName: bossNameFor(engine.stage),
+    peakSena: Math.round(engine.peakSena),
+    maxCombo: engine.maxCombo,
+    skinName: skin.name,
+    skinColor: skin.primaryColor,
+    victory,
+  };
+}
+
+async function shareCard(victory: boolean): Promise<void> {
+  if (shareBusy) return;
+  shareBusy = true;
+  ui.setShareState("busy");
+  try {
+    const result = await shareScoreCard(shareStats(victory));
+    ui.setShareState(result);
+  } catch (err) {
+    const aborted = err instanceof DOMException && err.name === "AbortError";
+    ui.setShareState(aborted ? "idle" : "error");
+  } finally {
+    shareBusy = false;
+  }
+}
+
+function onSkinTap(id: SkinId): void {
+  if (adBusy) return;
+  sfx.unlockAudio();
+  const skin = getSkin(id);
+  if (meta.unlockedSkins.includes(id)) {
+    if (selectSkin(meta, id)) sfx.playCoin();
+  } else if (meta.coins >= skin.unlockCoins) {
+    if (tryPurchaseSkin(meta, id)) sfx.playUpgrade();
+    else sfx.playGateBad();
+  } else if (skin.adUnlockable) {
+    void runAd(`${skin.name} SKIN`).then((ok) => {
+      if (!ok) return;
+      unlockSkin(meta, id);
+      selectSkin(meta, id);
+      sfx.playUpgrade();
+      engine.setMeta(meta);
+      ui.refreshMenu(meta);
+    });
+    return;
+  } else {
+    sfx.playGateBad();
+  }
+  engine.setMeta(meta);
+  ui.refreshMenu(meta);
+}
+
 function onVictory(): void {
   const cleared = engine.stage;
-  const bossName = BOSS_NAMES[(cleared - 1) % BOSS_NAMES.length] ?? "Asura King";
+  const bossName = bossNameFor(cleared);
   bankRunCoins();
   const bonus = 40 + cleared * 20;
   meta.coins += bonus;
@@ -82,11 +142,13 @@ function onVictory(): void {
   meta.stage = Math.max(meta.stage, cleared + 1);
   saveMeta(meta);
   ui.showVictory(cleared, bossName, victoryBase);
+  prepareScoreCard(shareStats(true));
 }
 
 function onDefeat(): void {
   bankRunCoins();
   ui.showDefeat(engine.stage, engine.progress, !engine.reviveUsed);
+  prepareScoreCard(shareStats(false));
 }
 
 // ── UI ──────────────────────────────────────────────────────
@@ -94,6 +156,12 @@ function onDefeat(): void {
 const ui = new GameUI(host, canvas, {
   onPlay: (doubleSena) => {
     void startRun(doubleSena);
+  },
+  onSkin: (id: SkinId) => {
+    onSkinTap(id);
+  },
+  onShare: (victory: boolean) => {
+    void shareCard(victory);
   },
   onUpgrade: (kind: UpgradeKind) => {
     sfx.unlockAudio();
