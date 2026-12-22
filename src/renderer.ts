@@ -2,7 +2,17 @@
 // ASTRA RUSH — juicy 3D-perspective Canvas2D renderer
 // ─────────────────────────────────────────────────────────────
 import { COMBO_DECAY, FEVER_DURATION, PLAYER_LINE_Z, type AstraRushEngine } from "./engine";
-import { getSkin, WEAPON_LABELS, type Barrel, type Enemy, type Gate, type Projectile, type SkinDef, type SkinId } from "./types";
+import {
+  getSkin,
+  WEAPON_LABELS,
+  type Barrel,
+  type Enemy,
+  type Gate,
+  type Projectile,
+  type SkinDef,
+  type SkinId,
+  type WeaponId,
+} from "./types";
 
 const DEPTH = 10; // world depth units spanned by z 0..1
 const FOCAL = 3;
@@ -23,43 +33,67 @@ interface Slot {
   phase: number;
 }
 
-interface BossLook {
+/** Per-asura colour palette (bosses keyed off the bossName prefix). */
+interface AsuraPal {
   skin: string;
   dark: string;
   horn: string;
-  heads: number;
+  iron: string;
+  trim: string;
+  metal: string;
+  eye: string;
+  eyeGlow: string;
+  flash: boolean;
 }
 
-const BOSS_LOOKS: Record<string, BossLook> = {
-  Tataka: { skin: "#8e2fa8", dark: "#4a0f5c", horn: "#ffe9c2", heads: 1 },
-  Mahishasura: { skin: "#4a2f2a", dark: "#1e1210", horn: "#fff1cc", heads: 1 },
-  Kumbhakarna: { skin: "#7a4a22", dark: "#3a200c", horn: "#ffe2a8", heads: 1 },
-  Indrajit: { skin: "#2856b8", dark: "#0f2458", horn: "#d9f2ff", heads: 1 },
-  Dashanana: { skin: "#c0163f", dark: "#5c0619", horn: "#fff1cc", heads: 10 },
+const ASURA_PAL: AsuraPal = {
+  skin: "#d8213a",
+  dark: "#2a0710",
+  horn: "#fff1cc",
+  iron: "#2b2733",
+  trim: "#ffcf5a",
+  metal: "#c9cfdf",
+  eye: "#ffe94d",
+  eyeGlow: "rgba(255,233,77,0.35)",
+  flash: false,
+};
+const BRUTE_PAL: AsuraPal = { ...ASURA_PAL, skin: "#9e1030", dark: "#1e040a", iron: "#1c1a22" };
+const FLASH_PAL: AsuraPal = {
+  skin: "#ffffff",
+  dark: "#ffd6d6",
+  horn: "#ffffff",
+  iron: "#ffecec",
+  trim: "#ffffff",
+  metal: "#ffffff",
+  eye: "#ffffff",
+  eyeGlow: "rgba(255,255,255,0.3)",
+  flash: true,
+};
+const DEFAULT_BOSS_PAL: AsuraPal = { ...ASURA_PAL, skin: "#c0163f", dark: "#5c0619" };
+const BOSS_PALS: Record<string, AsuraPal> = {
+  Tataka: { ...ASURA_PAL, skin: "#8e2fa8", dark: "#2a0a35", horn: "#ffe9c2", iron: "#2a1030", trim: "#c9a03a" },
+  Mahishasura: { ...ASURA_PAL, skin: "#4a2f2a", dark: "#1e1210", iron: "#2a2a32", eye: "#ff5a2a", eyeGlow: "rgba(255,90,42,0.4)" },
+  Kumbhakarna: { ...ASURA_PAL, skin: "#7a4a22", dark: "#2e1808", horn: "#ffe2a8", iron: "#34303a" },
+  Indrajit: { ...ASURA_PAL, skin: "#2f4fb0", dark: "#0f1a48", horn: "#d9f2ff", iron: "#3b1466", eye: "#7dffb8", eyeGlow: "rgba(125,255,184,0.4)" },
+  Dashanana: { ...ASURA_PAL, skin: "#c0163f", dark: "#4a0414", iron: "#e0a828", trim: "#ffd34d" },
 };
 
-/** Renderer-only extras per skin (legs / hair / weapon tint). */
-interface SkinExtras {
-  leg: string;
-  hair: string;
-  weapon: string;
+const SIDES: readonly number[] = [-1, 1];
+const PRISM: readonly string[] = ["rgba(255,92,240,0.55)", "rgba(255,226,110,0.6)", "rgba(95,230,255,0.5)"];
+const SHIVA_TONE = "#7CC8FF";
+const WAIST: Record<SkinId, string> = { vanara: "#ffb02e", hanuman: "#ffcc33", arjuna: "#1a3a6a", shiva: "#e8952a" };
+
+function toneOf(skin: SkinDef): string {
+  return skin.id === "shiva" ? SHIVA_TONE : skin.skinTone;
 }
-
-const SKIN_EXTRAS: Record<SkinId, SkinExtras> = {
-  vanara: { leg: "#5a2a10", hair: "#3a1a08", weapon: "#ffe8a3" },
-  hanuman: { leg: "#7a1a08", hair: "#5a1a05", weapon: "#ffcc33" },
-  arjuna: { leg: "#1c2f4f", hair: "#1a1208", weapon: "#bff6ff" },
-  shiva: { leg: "#2a1450", hair: "#1a0e2e", weapon: "#e8dcff" },
-};
 
 function hash01(i: number, seed: number): number {
   const v = Math.sin(i * 12.9898 + seed * 78.233) * 43758.5453;
   return v - Math.floor(v);
 }
 
-function lookFor(name: string | undefined): BossLook {
-  const base = (name ?? "").split(" ")[0] ?? "";
-  return BOSS_LOOKS[base] ?? { skin: "#c0163f", dark: "#5c0619", horn: "#fff1cc", heads: 1 };
+function bossKey(name: string | undefined): string {
+  return (name ?? "").split(" ")[0] ?? "";
 }
 
 export class Renderer {
@@ -182,6 +216,23 @@ export class Renderer {
     c.globalAlpha = 1;
   }
 
+  /** Cached glow usable inside scaled (unit-space) transforms; preserves the caller's alpha. */
+  private glowRaw(color: string, x: number, y: number, r: number, alpha: number): void {
+    const c = this.ctx;
+    const prev = c.globalAlpha;
+    c.globalAlpha = prev * alpha;
+    c.drawImage(this.glow(color), x - r, y - r, r * 2, r * 2);
+    c.globalAlpha = prev;
+  }
+
+  /** Additive glow, restoring source-over afterwards. */
+  private addGlow(color: string, x: number, y: number, r: number, alpha: number): void {
+    const c = this.ctx;
+    c.globalCompositeOperation = "lighter";
+    this.glowRaw(color, x, y, r, alpha);
+    c.globalCompositeOperation = "source-over";
+  }
+
   // ── Frame ─────────────────────────────────────────────────
 
   render(e: AstraRushEngine): void {
@@ -214,7 +265,7 @@ export class Renderer {
     for (const it of items) it.draw();
 
     const skin = getSkin(e.meta.selectedSkin);
-    this.drawProjectiles(e.projectiles, skin, e.feverTimer > 0);
+    this.drawProjectiles(e.projectiles, skin, e.feverTimer > 0, t);
     this.drawCrowd(e, t, skin);
     this.drawParticles(e);
     this.drawTexts(e);
@@ -781,86 +832,66 @@ export class Renderer {
     const x = this.sx(e.x, e.z);
     const gy = this.sy(e.z);
     if (gy < this.horizonY - 4) return;
-    const look = e.isBoss ? lookFor(e.bossName) : null;
-    const r = e.radius * this.u * s * (e.isBoss ? 1.9 : 1.6);
+    const kind = e.isBoss ? bossKey(e.bossName) : "";
     const flash = e.flashTimer > 0;
-    const skin = flash ? "#ffffff" : look ? look.skin : e.brute ? "#a3122f" : "#e3263f";
-    const dark = flash ? "#ffe0e0" : look ? look.dark : "#6a0a1e";
-    const horn = look ? look.horn : "#fff1cc";
-    const bob = Math.abs(Math.sin(e.anim)) * r * 0.18;
-    const step = Math.sin(e.anim) * r * 0.28;
+    const p = flash ? FLASH_PAL : e.isBoss ? (BOSS_PALS[kind] ?? DEFAULT_BOSS_PAL) : e.brute ? BRUTE_PAL : ASURA_PAL;
+    let r = e.radius * this.u * s * (e.isBoss ? 1.9 : 1.6);
+    if (kind === "Kumbhakarna") r *= 1.12;
+    const bob = Math.abs(Math.sin(e.anim)) * r * 0.14;
+    const step = Math.sin(e.anim) * r * 0.26;
+
+    c.save();
+    c.lineCap = "round";
+    c.lineJoin = "round";
 
     // shadow
     c.fillStyle = "rgba(0,0,0,0.38)";
     c.beginPath();
-    c.ellipse(x, gy, r * 1.1, r * 0.32, 0, 0, TAU);
+    c.ellipse(x, gy, r * (kind === "Kumbhakarna" ? 1.45 : 1.1), r * 0.32, 0, 0, TAU);
     c.fill();
 
     if (e.isBoss) {
-      c.save();
+      const pulse = 0.35 + Math.sin(e.anim * 2) * 0.1;
+      const aura = kind === "Indrajit" ? "#2dffa0" : kind === "Tataka" ? "#c04dff" : kind === "Dashanana" ? "#ff2626" : "#ff2d55";
       c.globalCompositeOperation = "lighter";
-      this.drawGlow("#ff2d55", x, gy - r * 1.6, r * 3.2, 0.35 + Math.sin(e.anim * 2) * 0.1);
-      c.restore();
+      this.drawGlow(aura, x, gy - r * 1.6, r * 3.2, pulse);
+      if (kind === "Dashanana") this.drawGlow("#ffc93a", x, gy - r * 2.5, r * 2.8, pulse * 0.85);
+      if (kind === "Indrajit") this.drawGlow("#9b4dff", x, gy - r * 2.0, r * 2.2, pulse * 0.7);
+      c.globalCompositeOperation = "source-over";
     }
 
-    // legs
-    c.fillStyle = dark;
-    c.fillRect(x - r * 0.5 - r * 0.14, gy - r * 0.9 + step * 0.3, r * 0.32, r * 0.9 - step * 0.3);
-    c.fillRect(x + r * 0.5 - r * 0.18, gy - r * 0.9 - step * 0.3, r * 0.32, r * 0.9 + step * 0.3);
-
-    // body
-    const by = gy - r * 1.35 - bob;
-    c.fillStyle = skin;
-    c.beginPath();
-    c.ellipse(x, by, r * 0.82, r * 0.68, 0, 0, TAU);
-    c.fill();
-    // arms
-    c.strokeStyle = skin;
-    c.lineCap = "round";
-    c.lineWidth = r * 0.28;
-    c.beginPath();
-    c.moveTo(x - r * 0.7, by - r * 0.2);
-    c.lineTo(x - r * 1.05, by + r * 0.25 - step * 0.5);
-    c.moveTo(x + r * 0.7, by - r * 0.2);
-    c.lineTo(x + r * 1.05, by + r * 0.25 + step * 0.5);
-    c.stroke();
-    // club/weapon for brutes & bosses
-    if ((e.brute || e.isBoss) && !flash) {
-      c.strokeStyle = "#4a2a12";
-      c.lineWidth = r * 0.18;
-      c.beginPath();
-      c.moveTo(x + r * 1.05, by + r * 0.3 + step * 0.5);
-      c.lineTo(x + r * 1.35, by - r * 0.9 + step * 0.5);
-      c.stroke();
-      c.fillStyle = "#ffcf5a";
-      c.beginPath();
-      c.arc(x + r * 1.38, by - r * 0.95 + step * 0.5, r * 0.22, 0, TAU);
-      c.fill();
-    }
-    c.lineCap = "butt";
-    // belt
-    c.fillStyle = flash ? "#ffffff" : "#ffcf5a";
-    c.fillRect(x - r * 0.75, by + r * 0.22, r * 1.5, r * 0.16);
-
-    // heads
-    const hy = by - r * 0.92;
-    const hr = r * 0.5;
-    if (look && look.heads > 1) {
-      for (let i = 4; i >= 1; i--) {
-        for (const side of [-1, 1]) {
-          this.drawHead(x + side * i * hr * 0.9, hy + i * hr * 0.12, hr * (1 - i * 0.08), skin, dark, horn, flash, false);
-        }
+    let top: number;
+    if (!e.isBoss && r < 7) {
+      top = this.drawAsuraTiny(x, gy, r, bob, step, p);
+    } else {
+      switch (kind) {
+        case "Tataka":
+          top = this.drawTataka(x, gy, r, bob, step, p, e.anim);
+          break;
+        case "Mahishasura":
+          top = this.drawMahishasura(x, gy, r, bob, step, p, e.anim);
+          break;
+        case "Kumbhakarna":
+          top = this.drawKumbhakarna(x, gy, r, bob, step, p, e.anim);
+          break;
+        case "Indrajit":
+          top = this.drawIndrajit(x, gy, r, bob, step, p, e.anim);
+          break;
+        case "Dashanana":
+          top = this.drawDashanana(x, gy, r, bob, step, p, e.anim);
+          break;
+        default:
+          top = this.drawAsura(x, gy, r, bob, step, p, e.brute || e.isBoss, e.anim, e.isBoss);
       }
-      if (look.heads >= 10) this.drawHead(x, hy - hr * 1.2, hr * 0.7, skin, dark, horn, flash, false);
     }
-    this.drawHead(x, hy, hr, skin, dark, horn, flash, e.isBoss);
+    c.restore();
 
     // HP bar
     if (e.hp < e.maxHp || e.isBoss) {
       const bw = e.isBoss ? r * 3 : r * 1.8;
       const bh = Math.max(2.5, e.isBoss ? r * 0.16 : r * 0.14);
       const bx = x - bw / 2;
-      const bY = hy - hr * (e.isBoss ? 2.9 : 1.9);
+      const bY = top - bh - r * 0.06;
       c.fillStyle = "rgba(0,0,0,0.6)";
       c.fillRect(bx - 1, bY - 1, bw + 2, bh + 2);
       c.fillStyle = e.isBoss ? "#ff2d55" : "#ff5c6c";
@@ -871,87 +902,941 @@ export class Renderer {
     }
   }
 
-  private drawHead(
-    x: number,
-    y: number,
-    r: number,
-    skin: string,
-    dark: string,
-    horn: string,
-    flash: boolean,
-    crowned: boolean,
-  ): void {
+  // ── Asura building blocks ─────────────────────────────────
+
+  /** Distant regular asura: cheap silhouette (horns, body, glowing eyes). */
+  private drawAsuraTiny(x: number, gy: number, r: number, bob: number, step: number, p: AsuraPal): number {
     const c = this.ctx;
-    // horns
-    c.fillStyle = flash ? "#ffffff" : horn;
-    for (const side of [-1, 1]) {
+    const by = gy - r * 1.35 - bob;
+    c.fillStyle = p.dark;
+    c.fillRect(x - r * 0.5, by + r * 0.3 + step * 0.2, r * 0.34, gy - by - r * 0.3 - step * 0.2);
+    c.fillRect(x + r * 0.16, by + r * 0.3 - step * 0.2, r * 0.34, gy - by - r * 0.3 + step * 0.2);
+    ell(c, x, by, r * 0.82, r * 0.66, p.skin);
+    c.fillStyle = p.iron;
+    c.fillRect(x - r * 0.98, by - r * 0.62, r * 0.44, r * 0.3);
+    c.fillRect(x + r * 0.54, by - r * 0.62, r * 0.44, r * 0.3);
+    const hy = by - r * 0.92;
+    const hr = r * 0.5;
+    this.curvedHorns(x, hy, hr, p, 1);
+    fillDisc(c, x, hy, hr, p.skin);
+    c.fillStyle = p.eye;
+    c.fillRect(x - hr * 0.58, hy - hr * 0.1, hr * 0.42, hr * 0.24);
+    c.fillRect(x + hr * 0.16, hy - hr * 0.1, hr * 0.42, hr * 0.24);
+    return hy - hr * 1.9;
+  }
+
+  private asuraLegs(x: number, gy: number, by: number, r: number, w: number, step: number, p: AsuraPal): void {
+    const c = this.ctx;
+    const hipY = by + r * 0.38;
+    for (const d of SIDES) {
+      const lift = Math.max(0, d * step) * 0.4;
+      const lx = x + d * r * 0.32 * w;
+      const fx = lx + d * r * 0.08 * w;
+      const fy = gy - r * 0.08 - lift;
+      const kx = lx + d * r * 0.12 * w;
+      const ky = hipY + (fy - hipY) * 0.48 - lift * 0.3;
+      strokeLimb(c, lx, hipY, kx, ky, fx, fy, r * 0.3 * w, p.skin);
+      // obsidian greave
+      c.strokeStyle = p.iron;
+      c.lineWidth = r * 0.33 * w;
       c.beginPath();
-      c.moveTo(x + side * r * 0.45, y - r * 0.6);
-      c.quadraticCurveTo(x + side * r * 1.25, y - r * 1.0, x + side * r * 1.05, y - r * 1.75);
-      c.quadraticCurveTo(x + side * r * 0.95, y - r * 1.05, x + side * r * 0.15, y - r * 0.75);
-      c.closePath();
-      c.fill();
+      c.moveTo(kx + (fx - kx) * 0.3, ky + (fy - ky) * 0.3);
+      c.lineTo(fx, fy);
+      c.stroke();
+      fillDisc(c, kx, ky, r * 0.13 * w, p.trim);
+      ell(c, fx + d * r * 0.06, fy + r * 0.04, r * 0.21 * w, r * 0.09, p.dark);
     }
-    c.fillStyle = skin;
+  }
+
+  private asuraTorso(x: number, by: number, r: number, w: number, p: AsuraPal, plate: boolean): void {
+    const c = this.ctx;
+    // armoured war-skirt / tassets
+    c.fillStyle = p.dark;
     c.beginPath();
-    c.arc(x, y, r, 0, TAU);
-    c.fill();
-    if (crowned && !flash) {
-      c.fillStyle = "#ffcf2e";
-      c.beginPath();
-      c.moveTo(x - r * 0.8, y - r * 0.55);
-      c.lineTo(x - r * 0.85, y - r * 1.25);
-      c.lineTo(x - r * 0.42, y - r * 0.9);
-      c.lineTo(x, y - r * 1.55);
-      c.lineTo(x + r * 0.42, y - r * 0.9);
-      c.lineTo(x + r * 0.85, y - r * 1.25);
-      c.lineTo(x + r * 0.8, y - r * 0.55);
-      c.closePath();
-      c.fill();
-      c.fillStyle = "#ff2d55";
-      c.beginPath();
-      c.arc(x, y - r * 0.85, r * 0.14, 0, TAU);
-      c.fill();
-      c.fillStyle = "#38e8ff";
-      c.beginPath();
-      c.arc(x - r * 0.5, y - r * 0.75, r * 0.09, 0, TAU);
-      c.arc(x + r * 0.5, y - r * 0.75, r * 0.09, 0, TAU);
-      c.fill();
-    }
-    if (flash) return;
-    // brow
-    c.fillStyle = dark;
-    c.beginPath();
-    c.moveTo(x - r * 0.7, y - r * 0.28);
-    c.lineTo(x, y - r * 0.05);
-    c.lineTo(x + r * 0.7, y - r * 0.28);
-    c.lineTo(x + r * 0.7, y - r * 0.42);
-    c.lineTo(x - r * 0.7, y - r * 0.42);
+    c.moveTo(x - r * 0.5 * w, by + r * 0.3);
+    c.lineTo(x + r * 0.5 * w, by + r * 0.3);
+    c.lineTo(x + r * 0.62 * w, by + r * 0.78);
+    c.lineTo(x + r * 0.2 * w, by + r * 0.68);
+    c.lineTo(x, by + r * 0.82);
+    c.lineTo(x - r * 0.2 * w, by + r * 0.68);
+    c.lineTo(x - r * 0.62 * w, by + r * 0.78);
     c.closePath();
     c.fill();
-    // glowing eyes
-    c.fillStyle = "#ffe94d";
+    // muscular V torso
+    c.fillStyle = p.skin;
     c.beginPath();
-    c.arc(x - r * 0.33, y + r * 0.02, r * 0.16, 0, TAU);
-    c.arc(x + r * 0.33, y + r * 0.02, r * 0.16, 0, TAU);
+    c.moveTo(x - r * 0.8 * w, by - r * 0.52);
+    c.quadraticCurveTo(x, by - r * 0.8, x + r * 0.8 * w, by - r * 0.52);
+    c.quadraticCurveTo(x + r * 0.74 * w, by + r * 0.05, x + r * 0.5 * w, by + r * 0.4);
+    c.lineTo(x - r * 0.5 * w, by + r * 0.4);
+    c.quadraticCurveTo(x - r * 0.74 * w, by + r * 0.05, x - r * 0.8 * w, by - r * 0.52);
     c.fill();
-    // mouth + fangs
-    c.fillStyle = dark;
-    c.fillRect(x - r * 0.38, y + r * 0.38, r * 0.76, r * 0.18);
+    if (!p.flash) {
+      if (plate) {
+        // obsidian / gold chestplate with trim
+        c.fillStyle = p.iron;
+        c.beginPath();
+        c.moveTo(x - r * 0.6 * w, by - r * 0.42);
+        c.quadraticCurveTo(x, by - r * 0.6, x + r * 0.6 * w, by - r * 0.42);
+        c.lineTo(x + r * 0.46 * w, by + r * 0.3);
+        c.lineTo(x - r * 0.46 * w, by + r * 0.3);
+        c.closePath();
+        c.fill();
+        c.strokeStyle = p.trim;
+        c.lineWidth = Math.max(1, r * 0.06);
+        c.stroke();
+        c.beginPath();
+        c.moveTo(x, by - r * 0.5);
+        c.lineTo(x, by + r * 0.28);
+        c.stroke();
+        fillDisc(c, x, by - r * 0.12, r * 0.11, p.trim);
+      } else {
+        // pecs + abs
+        c.strokeStyle = p.dark;
+        c.globalAlpha = 0.55;
+        c.lineWidth = Math.max(1, r * 0.05);
+        c.beginPath();
+        c.moveTo(x - r * 0.55 * w, by - r * 0.28);
+        c.quadraticCurveTo(x - r * 0.25 * w, by - r * 0.05, x, by - r * 0.3);
+        c.quadraticCurveTo(x + r * 0.25 * w, by - r * 0.05, x + r * 0.55 * w, by - r * 0.28);
+        c.moveTo(x, by - r * 0.3);
+        c.lineTo(x, by + r * 0.3);
+        c.moveTo(x - r * 0.2, by + r * 0.06);
+        c.lineTo(x + r * 0.2, by + r * 0.06);
+        c.moveTo(x - r * 0.18, by + r * 0.18);
+        c.lineTo(x + r * 0.18, by + r * 0.18);
+        c.stroke();
+        c.globalAlpha = 1;
+        // obsidian baldric strap + gold stud
+        c.strokeStyle = p.iron;
+        c.lineWidth = r * 0.14;
+        c.beginPath();
+        c.moveTo(x - r * 0.62 * w, by - r * 0.5);
+        c.lineTo(x + r * 0.45 * w, by + r * 0.32);
+        c.stroke();
+        fillDisc(c, x - r * 0.08 * w, by - r * 0.09, r * 0.07, p.trim);
+      }
+    }
+    // belt
+    c.fillStyle = p.trim;
+    c.fillRect(x - r * 0.54 * w, by + r * 0.26, r * 1.08 * w, r * 0.14);
+    if (!p.flash) fillDisc(c, x, by + r * 0.33, r * 0.1, p.iron);
+  }
+
+  /** Spiked shoulder pauldron (side = -1 left, 1 right). */
+  private pauldron(x: number, y: number, r: number, side: number, p: AsuraPal): void {
+    const c = this.ctx;
+    const pr = r * 0.3;
+    c.fillStyle = p.metal;
+    c.beginPath();
+    for (let k = 0; k < 3; k++) {
+      const a = -Math.PI / 2 + side * (0.25 + k * 0.45);
+      c.moveTo(x + Math.cos(a - 0.25) * pr * 0.85, y + Math.sin(a - 0.25) * pr * 0.85);
+      c.lineTo(x + Math.cos(a) * pr * 1.75, y + Math.sin(a) * pr * 1.75);
+      c.lineTo(x + Math.cos(a + 0.25) * pr * 0.85, y + Math.sin(a + 0.25) * pr * 0.85);
+    }
+    c.fill();
+    c.fillStyle = p.iron;
+    c.beginPath();
+    c.ellipse(x, y, pr, pr * 0.8, side * 0.25, Math.PI, TAU);
+    c.closePath();
+    c.fill();
+    c.strokeStyle = p.trim;
+    c.lineWidth = Math.max(1, r * 0.05);
+    c.stroke();
+  }
+
+  private curvedHorns(x: number, y: number, hr: number, p: AsuraPal, size: number): void {
+    const c = this.ctx;
+    c.fillStyle = p.horn;
+    c.beginPath();
+    for (const d of SIDES) {
+      c.moveTo(x + d * hr * 0.4, y - hr * 0.6);
+      c.quadraticCurveTo(x + d * hr * 1.4 * size, y - hr * 0.8, x + d * hr * 1.15 * size, y - hr * (1.0 + 0.85 * size));
+      c.quadraticCurveTo(x + d * hr * 0.95 * size, y - hr * 1.0, x + d * hr * 0.1, y - hr * 0.82);
+      c.closePath();
+    }
+    c.fill();
+  }
+
+  private buffaloHorns(x: number, y: number, hr: number, p: AsuraPal): void {
+    const c = this.ctx;
+    if (p.flash) {
+      c.fillStyle = "#ffffff";
+    } else {
+      const g = c.createLinearGradient(0, y - hr * 1.9, 0, y);
+      g.addColorStop(0, "#ffffff");
+      g.addColorStop(0.35, "#c7ccdc");
+      g.addColorStop(0.7, "#7d8296");
+      g.addColorStop(1, "#3e3430");
+      c.fillStyle = g;
+    }
+    c.beginPath();
+    for (const d of SIDES) {
+      c.moveTo(x + d * hr * 0.55, y - hr * 0.5);
+      c.bezierCurveTo(x + d * hr * 1.7, y - hr * 1.0, x + d * hr * 2.7, y - hr * 0.35, x + d * hr * 2.35, y - hr * 1.85);
+      c.bezierCurveTo(x + d * hr * 2.2, y - hr * 0.85, x + d * hr * 1.55, y - hr * 0.35, x + d * hr * 0.5, y - hr * 0.05);
+      c.closePath();
+    }
+    c.fill();
+    if (p.flash) return;
+    c.strokeStyle = "rgba(255,255,255,0.6)";
+    c.lineWidth = Math.max(1, hr * 0.06);
+    c.beginPath();
+    for (const d of SIDES) {
+      c.moveTo(x + d * hr * 0.9, y - hr * 0.72);
+      c.quadraticCurveTo(x + d * hr * 2.0, y - hr * 0.9, x + d * hr * 2.3, y - hr * 1.6);
+    }
+    c.stroke();
+  }
+
+  private wildMane(x: number, y: number, hr: number, p: AsuraPal, anim: number): void {
+    const c = this.ctx;
+    c.fillStyle = p.flash ? "#ffffff" : "#1a0822";
+    c.beginPath();
+    const N = 18;
+    for (let i = 0; i <= N; i++) {
+      const a = Math.PI * 0.62 + (i / N) * Math.PI * 1.76 + Math.sin(anim * 1.5 + i * 0.9) * 0.05;
+      const lower = Math.max(0, Math.sin(a));
+      const R = (i % 2 === 0 ? hr * (1.7 + hash01(i, 7) * 0.5) : hr * 1.15) * (1 + lower * 1.1);
+      const px = x + Math.cos(a) * R;
+      const py = y + Math.sin(a) * R;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.lineTo(x, y + hr * 0.8);
+    c.closePath();
+    c.fill();
+  }
+
+  /** Snarling asura face: angry brow, glowing slanted eyes, fanged mouth, tusks. */
+  private asuraHead(x: number, y: number, hr: number, p: AsuraPal, roar: number, tusks: boolean): void {
+    const c = this.ctx;
+    ell(c, x, y + hr * 0.05, hr, hr * 1.04, p.skin);
+    if (p.flash) return;
+    // brow ridge
+    c.fillStyle = p.dark;
+    c.beginPath();
+    c.moveTo(x - hr * 0.8, y - hr * 0.42);
+    c.lineTo(x + hr * 0.8, y - hr * 0.42);
+    c.lineTo(x + hr * 0.75, y - hr * 0.22);
+    c.lineTo(x, y - hr * 0.02);
+    c.lineTo(x - hr * 0.75, y - hr * 0.22);
+    c.closePath();
+    c.fill();
+    // eye glow + angry slanted eyes
+    c.fillStyle = p.eyeGlow;
+    c.beginPath();
+    c.ellipse(x - hr * 0.36, y + hr * 0.04, hr * 0.3, hr * 0.2, 0, 0, TAU);
+    c.ellipse(x + hr * 0.36, y + hr * 0.04, hr * 0.3, hr * 0.2, 0, 0, TAU);
+    c.fill();
+    c.fillStyle = p.eye;
+    c.beginPath();
+    for (const d of SIDES) {
+      c.moveTo(x + d * hr * 0.12, y);
+      c.lineTo(x + d * hr * 0.58, y - hr * 0.1);
+      c.lineTo(x + d * hr * 0.5, y + hr * 0.14);
+      c.lineTo(x + d * hr * 0.16, y + hr * 0.14);
+      c.closePath();
+    }
+    c.fill();
+    // mouth
+    const mh = hr * (0.16 + roar * 0.3);
+    c.fillStyle = "#2a0006";
+    c.beginPath();
+    c.moveTo(x - hr * 0.42, y + hr * 0.42);
+    c.quadraticCurveTo(x, y + hr * 0.34, x + hr * 0.42, y + hr * 0.42);
+    c.quadraticCurveTo(x, y + hr * 0.42 + mh * 2, x - hr * 0.42, y + hr * 0.42);
+    c.fill();
+    // fangs
     c.fillStyle = "#ffffff";
     c.beginPath();
-    c.moveTo(x - r * 0.3, y + r * 0.38);
-    c.lineTo(x - r * 0.2, y + r * 0.66);
-    c.lineTo(x - r * 0.1, y + r * 0.38);
-    c.moveTo(x + r * 0.1, y + r * 0.38);
-    c.lineTo(x + r * 0.2, y + r * 0.66);
-    c.lineTo(x + r * 0.3, y + r * 0.38);
+    for (const d of SIDES) {
+      c.moveTo(x + d * hr * 0.3, y + hr * 0.4);
+      c.lineTo(x + d * hr * 0.22, y + hr * (0.6 + roar * 0.1));
+      c.lineTo(x + d * hr * 0.12, y + hr * 0.38);
+    }
     c.fill();
+    // upturned tusks
+    if (tusks) {
+      c.fillStyle = p.horn;
+      c.beginPath();
+      for (const d of SIDES) {
+        c.moveTo(x + d * hr * 0.28, y + hr * 0.62);
+        c.quadraticCurveTo(x + d * hr * 0.64, y + hr * 0.6, x + d * hr * 0.62, y + hr * 0.24);
+        c.quadraticCurveTo(x + d * hr * 0.5, y + hr * 0.48, x + d * hr * 0.38, y + hr * 0.5);
+        c.closePath();
+      }
+      c.fill();
+    }
+  }
+
+  private goldCrown(x: number, y: number, hr: number, p: AsuraPal, k: number): void {
+    const c = this.ctx;
+    c.fillStyle = p.flash ? "#ffffff" : "#ffcf2e";
+    c.beginPath();
+    c.moveTo(x - hr * 0.8 * k, y - hr * 0.5);
+    c.lineTo(x - hr * 0.88 * k, y - hr * (0.5 + 0.7 * k));
+    c.lineTo(x - hr * 0.44 * k, y - hr * (0.5 + 0.38 * k));
+    c.lineTo(x, y - hr * (0.5 + 1.0 * k));
+    c.lineTo(x + hr * 0.44 * k, y - hr * (0.5 + 0.38 * k));
+    c.lineTo(x + hr * 0.88 * k, y - hr * (0.5 + 0.7 * k));
+    c.lineTo(x + hr * 0.8 * k, y - hr * 0.5);
+    c.closePath();
+    c.fill();
+    if (p.flash) return;
+    c.strokeStyle = "#b8741a";
+    c.lineWidth = Math.max(1, hr * 0.05);
+    c.stroke();
+    fillDisc(c, x, y - hr * (0.5 + 0.3 * k), hr * 0.13 * k, "#ff2d55");
+    fillDisc(c, x - hr * 0.5 * k, y - hr * (0.5 + 0.2 * k), hr * 0.08 * k, "#38e8ff");
+    fillDisc(c, x + hr * 0.5 * k, y - hr * (0.5 + 0.2 * k), hr * 0.08 * k, "#38e8ff");
+  }
+
+  private crownedMiniHead(x: number, y: number, hr: number, p: AsuraPal, anim: number): void {
+    const c = this.ctx;
+    ell(c, x, y, hr, hr * 1.05, p.skin);
+    if (p.flash) return;
+    c.fillStyle = "#ffcf2e";
+    c.beginPath();
+    c.moveTo(x - hr * 0.78, y - hr * 0.45);
+    c.lineTo(x - hr * 0.82, y - hr * 1.05);
+    c.lineTo(x - hr * 0.4, y - hr * 0.8);
+    c.lineTo(x, y - hr * 1.35);
+    c.lineTo(x + hr * 0.4, y - hr * 0.8);
+    c.lineTo(x + hr * 0.82, y - hr * 1.05);
+    c.lineTo(x + hr * 0.78, y - hr * 0.45);
+    c.closePath();
+    c.fill();
+    fillDisc(c, x, y - hr * 0.7, hr * 0.12, "#ff2d55");
+    c.fillStyle = p.dark;
+    c.fillRect(x - hr * 0.62, y - hr * 0.3, hr * 1.24, hr * 0.13);
+    c.fillStyle = p.eye;
+    c.beginPath();
+    for (const d of SIDES) {
+      c.moveTo(x + d * hr * 0.55, y - hr * 0.12);
+      c.lineTo(x + d * hr * 0.12, y + hr * 0.02);
+      c.lineTo(x + d * hr * 0.5, y + hr * 0.14);
+      c.closePath();
+    }
+    c.fill();
+    const m = 0.12 + Math.max(0, Math.sin(anim * 2.5)) * 0.12;
+    c.fillStyle = "#2a0006";
+    c.fillRect(x - hr * 0.3, y + hr * 0.42, hr * 0.6, hr * m * 2);
+  }
+
+  // ── Asura weapons (local frame: weapon points along -y, rotated by ang) ──
+
+  private scimitar(hx: number, hy: number, L: number, ang: number, p: AsuraPal): void {
+    const c = this.ctx;
+    c.save();
+    c.translate(hx, hy);
+    c.rotate(ang);
+    c.strokeStyle = p.flash ? "#ffffff" : "#3a1a0a";
+    c.lineWidth = L * 0.08;
+    c.beginPath();
+    c.moveTo(0, L * 0.14);
+    c.lineTo(0, -L * 0.08);
+    c.stroke();
+    c.fillStyle = p.flash ? "#ffffff" : "#2c2c38";
+    c.beginPath();
+    c.moveTo(-L * 0.05, -L * 0.1);
+    c.quadraticCurveTo(-L * 0.12, -L * 0.62, L * 0.26, -L);
+    c.quadraticCurveTo(L * 0.18, -L * 0.52, L * 0.07, -L * 0.1);
+    c.closePath();
+    c.fill();
+    if (!p.flash) {
+      c.strokeStyle = "#c9d0e6";
+      c.lineWidth = Math.max(0.8, L * 0.03);
+      c.beginPath();
+      c.moveTo(-L * 0.06, -L * 0.14);
+      c.quadraticCurveTo(-L * 0.12, -L * 0.62, L * 0.26, -L);
+      c.stroke();
+    }
+    c.fillStyle = p.trim;
+    c.fillRect(-L * 0.14, -L * 0.12, L * 0.28, L * 0.06);
+    c.restore();
+  }
+
+  private spikedClub(hx: number, hy: number, L: number, ang: number, p: AsuraPal): void {
+    const c = this.ctx;
+    c.save();
+    c.translate(hx, hy);
+    c.rotate(ang);
+    c.strokeStyle = p.flash ? "#ffffff" : "#4a2a12";
+    c.lineWidth = L * 0.09;
+    c.beginPath();
+    c.moveTo(0, L * 0.12);
+    c.lineTo(0, -L * 0.5);
+    c.stroke();
+    c.fillStyle = p.iron;
+    c.beginPath();
+    c.moveTo(-L * 0.07, -L * 0.42);
+    c.lineTo(-L * 0.17, -L * 0.95);
+    c.quadraticCurveTo(0, -L * 1.08, L * 0.17, -L * 0.95);
+    c.lineTo(L * 0.07, -L * 0.42);
+    c.closePath();
+    c.fill();
+    c.fillStyle = p.metal;
+    c.beginPath();
+    for (let k = 0; k < 4; k++) {
+      const yy = -L * (0.52 + k * 0.13);
+      const ww = L * (0.09 + k * 0.025);
+      for (const d of SIDES) {
+        c.moveTo(d * ww, yy - L * 0.04);
+        c.lineTo(d * (ww + L * 0.1), yy);
+        c.lineTo(d * ww, yy + L * 0.04);
+      }
+    }
+    c.moveTo(-L * 0.05, -L * 1.0);
+    c.lineTo(0, -L * 1.16);
+    c.lineTo(L * 0.05, -L * 1.0);
+    c.fill();
+    c.fillStyle = p.trim;
+    c.fillRect(-L * 0.09, -L * 0.46, L * 0.18, L * 0.05);
+    c.restore();
+  }
+
+  private bigMace(hx: number, hy: number, L: number, ang: number, hr: number, p: AsuraPal, spiked: boolean): void {
+    const c = this.ctx;
+    c.save();
+    c.translate(hx, hy);
+    c.rotate(ang);
+    c.strokeStyle = p.flash ? "#ffffff" : spiked ? "#3a3640" : "#5a3414";
+    c.lineWidth = L * 0.08;
+    c.beginPath();
+    c.moveTo(0, L * 0.16);
+    c.lineTo(0, -L * 0.8);
+    c.stroke();
+    fillDisc(c, 0, L * 0.18, L * 0.06, p.trim);
+    const cy = -L * 0.8 - hr * 0.7;
+    c.fillStyle = spiked ? p.metal : p.trim;
+    c.beginPath();
+    const n = spiked ? 10 : 8;
+    const sp = spiked ? 1.55 : 1.3;
+    const half = spiked ? 0.22 : 0.3;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU;
+      c.moveTo(Math.cos(a - half) * hr * 0.9, cy + Math.sin(a - half) * hr * 0.9);
+      c.lineTo(Math.cos(a) * hr * sp, cy + Math.sin(a) * hr * sp);
+      c.lineTo(Math.cos(a + half) * hr * 0.9, cy + Math.sin(a + half) * hr * 0.9);
+    }
+    c.fill();
+    fillDisc(c, 0, cy, hr, spiked ? p.iron : p.trim);
+    if (!p.flash) {
+      c.strokeStyle = spiked ? "#6a6474" : "#b8741a";
+      c.lineWidth = Math.max(1, hr * 0.12);
+      c.beginPath();
+      c.arc(0, cy, hr * 0.62, 0, TAU);
+      c.stroke();
+      fillDisc(c, -hr * 0.35, cy - hr * 0.35, hr * 0.18, "rgba(255,255,255,0.45)");
+    }
+    c.restore();
+  }
+
+  private sword(hx: number, hy: number, L: number, ang: number, p: AsuraPal): void {
+    const c = this.ctx;
+    c.save();
+    c.translate(hx, hy);
+    c.rotate(ang);
+    c.strokeStyle = p.flash ? "#ffffff" : "#3a1a0a";
+    c.lineWidth = L * 0.07;
+    c.beginPath();
+    c.moveTo(0, L * 0.14);
+    c.lineTo(0, -L * 0.06);
+    c.stroke();
+    c.fillStyle = p.flash ? "#ffffff" : "#e4ebf7";
+    c.beginPath();
+    c.moveTo(-L * 0.055, -L * 0.08);
+    c.lineTo(-L * 0.055, -L * 0.86);
+    c.lineTo(0, -L);
+    c.lineTo(L * 0.055, -L * 0.86);
+    c.lineTo(L * 0.055, -L * 0.08);
+    c.closePath();
+    c.fill();
+    if (!p.flash) {
+      c.strokeStyle = "#8a93a8";
+      c.lineWidth = Math.max(0.8, L * 0.015);
+      c.beginPath();
+      c.moveTo(0, -L * 0.1);
+      c.lineTo(0, -L * 0.88);
+      c.stroke();
+    }
+    c.fillStyle = p.trim;
+    c.fillRect(-L * 0.16, -L * 0.1, L * 0.32, L * 0.06);
+    fillDisc(c, 0, L * 0.16, L * 0.045, p.trim);
+    c.restore();
+  }
+
+  private shield(x: number, y: number, R: number, p: AsuraPal): void {
+    const c = this.ctx;
+    fillDisc(c, x, y, R, p.flash ? "#ffffff" : "#ffcf2e");
+    if (p.flash) return;
+    fillDisc(c, x, y, R * 0.8, "#a0102e");
+    c.strokeStyle = "#ffcf2e";
+    c.lineWidth = Math.max(1, R * 0.08);
+    c.beginPath();
+    c.arc(x, y, R * 0.52, 0, TAU);
+    c.stroke();
+    c.fillStyle = "#ffe27a";
+    c.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * TAU;
+      const sx = x + Math.cos(a) * R * 0.66;
+      const sy = y + Math.sin(a) * R * 0.66;
+      c.moveTo(sx + R * 0.07, sy);
+      c.arc(sx, sy, R * 0.07, 0, TAU);
+    }
+    c.fill();
+    fillDisc(c, x, y, R * 0.22, "#ffe27a");
+    fillDisc(c, x - R * 0.06, y - R * 0.06, R * 0.08, "#ffffff");
+  }
+
+  private bracer(ex: number, ey: number, hx: number, hy: number, w: number, p: AsuraPal): void {
+    const c = this.ctx;
+    c.strokeStyle = p.trim;
+    c.lineWidth = w * 1.15;
+    c.beginPath();
+    c.moveTo(ex + (hx - ex) * 0.55, ey + (hy - ey) * 0.55);
+    c.lineTo(ex + (hx - ex) * 0.85, ey + (hy - ey) * 0.85);
+    c.stroke();
+  }
+
+  private serpentBow(bx: number, by: number, r: number, px: number, py: number, p: AsuraPal, anim: number): void {
+    const c = this.ctx;
+    const H = r * 1.0;
+    const tipX = bx + r * 0.22;
+    // string + nocked arrow
+    c.strokeStyle = p.flash ? "#ffffff" : "#bfffe0";
+    c.lineWidth = Math.max(1, r * 0.03);
+    c.beginPath();
+    c.moveTo(tipX, by - H);
+    c.lineTo(px, py);
+    c.lineTo(tipX, by + H);
+    c.stroke();
+    c.strokeStyle = p.flash ? "#ffffff" : "#ffcf5a";
+    c.lineWidth = Math.max(1, r * 0.04);
+    c.beginPath();
+    c.moveTo(px, py);
+    c.lineTo(bx - r * 0.35, py);
+    c.stroke();
+    c.fillStyle = p.flash ? "#ffffff" : "#e8fff4";
+    c.beginPath();
+    c.moveTo(bx - r * 0.52, py);
+    c.lineTo(bx - r * 0.33, py - r * 0.08);
+    c.lineTo(bx - r * 0.33, py + r * 0.08);
+    c.closePath();
+    c.fill();
+    // recurved limbs
+    c.strokeStyle = p.flash ? "#ffffff" : "#0e5a3a";
+    c.lineWidth = r * 0.1;
+    c.beginPath();
+    c.moveTo(tipX, by - H);
+    c.bezierCurveTo(bx - r * 0.35, by - H * 0.7, bx - r * 0.05, by - H * 0.2, bx, by);
+    c.bezierCurveTo(bx - r * 0.05, by + H * 0.2, bx - r * 0.35, by + H * 0.7, tipX, by + H);
+    c.stroke();
+    if (p.flash) return;
+    c.strokeStyle = "#ffcf5a";
+    c.lineWidth = r * 0.035;
+    c.stroke();
+    // serpent aura coiling along the bow
+    c.globalCompositeOperation = "lighter";
+    this.drawGlow("#1fe08a", bx - r * 0.15, by, r * 1.1, 0.45);
+    c.strokeStyle = "rgba(60,255,160,0.75)";
+    c.lineWidth = Math.max(1, r * 0.05);
+    c.beginPath();
+    for (let i = 0; i <= 14; i++) {
+      const k = i / 14;
+      const yy = by - H + k * 2 * H;
+      const q = (yy - by) / H;
+      const bend = 1 - q * q;
+      const xx = tipX + (bx - r * 0.2 - tipX) * bend + Math.sin(k * 12 + anim * 5) * r * 0.1;
+      if (i === 0) c.moveTo(xx, yy);
+      else c.lineTo(xx, yy);
+    }
+    c.stroke();
+    c.fillStyle = "#3dffa8";
+    c.beginPath();
+    c.moveTo(tipX, by - H - r * 0.02);
+    c.quadraticCurveTo(tipX - r * 0.2, by - H - r * 0.12, tipX - r * 0.3, by - H + r * 0.04);
+    c.quadraticCurveTo(tipX - r * 0.12, by - H + r * 0.06, tipX, by - H - r * 0.02);
+    c.fill();
+    this.drawGlow("#ff3355", tipX - r * 0.17, by - H - r * 0.03, r * 0.1, 0.95);
+    c.globalCompositeOperation = "source-over";
+  }
+
+  private warHelm(x: number, hy: number, hr: number, p: AsuraPal): void {
+    const c = this.ctx;
+    c.fillStyle = p.iron;
+    c.beginPath();
+    c.arc(x, hy - hr * 0.3, hr * 1.08, Math.PI, TAU);
+    c.lineTo(x + hr * 1.08, hy + hr * 0.4);
+    c.lineTo(x + hr * 0.74, hy + hr * 0.32);
+    c.lineTo(x + hr * 0.74, hy - hr * 0.3);
+    c.lineTo(x - hr * 0.74, hy - hr * 0.3);
+    c.lineTo(x - hr * 0.74, hy + hr * 0.32);
+    c.lineTo(x - hr * 1.08, hy + hr * 0.4);
+    c.closePath();
+    c.fill();
+    if (p.flash) return;
+    c.strokeStyle = "#ffcf5a";
+    c.lineWidth = Math.max(1, hr * 0.06);
+    c.stroke();
+    c.fillStyle = "#1fe08a";
+    c.fillRect(x - hr * 1.06, hy - hr * 0.46, hr * 2.12, hr * 0.15);
+    c.fillStyle = "#ffcf5a";
+    c.fillRect(x - hr * 0.06, hy - hr * 0.44, hr * 0.12, hr * 0.55);
+    // emerald crest ridge + golden crescent crest
+    c.strokeStyle = "#1fe08a";
+    c.lineWidth = hr * 0.1;
+    c.beginPath();
+    c.moveTo(x, hy - hr * 1.36);
+    c.lineTo(x, hy - hr * 0.5);
+    c.stroke();
+    const cy = hy - hr * 1.85;
+    c.fillStyle = "#ffcf2e";
+    c.beginPath();
+    c.arc(x, cy, hr * 0.62, Math.PI * 0.08, Math.PI * 0.92, false);
+    c.arc(x, cy - hr * 0.28, hr * 0.5, Math.PI * 0.86, Math.PI * 0.14, true);
+    c.closePath();
+    c.fill();
+    fillDisc(c, x, hy - hr * 0.62, hr * 0.13, "#3dffa8");
+  }
+
+  // ── Asura bodies ──────────────────────────────────────────
+
+  /** Regular / brute asura (also the fallback boss). Returns silhouette top y. */
+  private drawAsura(
+    x: number,
+    gy: number,
+    r: number,
+    bob: number,
+    step: number,
+    p: AsuraPal,
+    brute: boolean,
+    anim: number,
+    crowned: boolean,
+  ): number {
+    const c = this.ctx;
+    const w = brute ? 1.15 : 1;
+    const by = gy - r * 1.35 - bob;
+    const shY = by - r * 0.5;
+    const swing = Math.sin(anim * 1.3) * 0.18;
+    this.asuraLegs(x, gy, by, r, w, step, p);
+    this.asuraTorso(x, by, r, w, p, brute);
+    const lhx = x - r * 1.0 * w;
+    const lhy = by + r * 0.36 - step * 0.4;
+    strokeLimb(c, x - r * 0.7 * w, shY, x - r * 1.06 * w, by - r * 0.04, lhx, lhy, r * 0.27 * w, p.skin);
+    const rhx = x + r * 1.1 * w;
+    const rhy = by - r * 0.86 + step * 0.25;
+    strokeLimb(c, x + r * 0.7 * w, shY, x + r * 1.2 * w, by - r * 0.3, rhx, rhy, r * 0.27 * w, p.skin);
+    if (brute) this.spikedClub(rhx, rhy, r * 1.1, 0.3 + swing, p);
+    else this.scimitar(rhx, rhy, r * 1.05, 0.4 + swing, p);
+    fillDisc(c, lhx, lhy, r * 0.17 * w, p.skin);
+    fillDisc(c, rhx, rhy, r * 0.17 * w, p.skin);
+    this.pauldron(x - r * 0.72 * w, shY + r * 0.04, r * w, -1, p);
+    this.pauldron(x + r * 0.72 * w, shY + r * 0.04, r * w, 1, p);
+    const hy = by - r * 0.95;
+    const hr = r * 0.5;
+    this.curvedHorns(x, hy, hr, p, brute ? 1.2 : 1);
+    this.asuraHead(x, hy, hr, p, 0.25 + Math.max(0, Math.sin(anim * 2)) * 0.3, true);
+    if (crowned) this.goldCrown(x, hy, hr, p, 1);
+    return hy - hr * 1.95;
+  }
+
+  /** Tataka: wild dark mane, fanged jaw, skull circlet, twin spiked clubs. */
+  private drawTataka(x: number, gy: number, r: number, bob: number, step: number, p: AsuraPal, anim: number): number {
+    const c = this.ctx;
+    const by = gy - r * 1.35 - bob;
+    const shY = by - r * 0.5;
+    const hy = by - r * 0.95;
+    const hr = r * 0.52;
+    this.wildMane(x, hy, hr, p, anim);
+    this.asuraLegs(x, gy, by, r, 1, step, p);
+    this.asuraTorso(x, by, r, 1, p, false);
+    for (const d of SIDES) {
+      const hx = x + d * r * 1.12;
+      const hyy = by - r * 0.82 + d * step * 0.25;
+      strokeLimb(c, x + d * r * 0.7, shY, x + d * r * 1.22, by - r * 0.25, hx, hyy, r * 0.27, p.skin);
+      this.spikedClub(hx, hyy, r * 1.05, d * (0.38 + Math.sin(anim * 1.4 + d) * 0.2), p);
+      fillDisc(c, hx, hyy, r * 0.17, p.skin);
+      this.pauldron(x + d * r * 0.72, shY + r * 0.04, r, d, p);
+    }
+    this.asuraHead(x, hy, hr, p, 0.55 + Math.max(0, Math.sin(anim * 2.3)) * 0.35, false);
+    if (!p.flash) {
+      c.fillStyle = "#ffffff";
+      c.beginPath();
+      for (const d of SIDES) {
+        c.moveTo(x + d * hr * 0.34, hy + hr * 0.42);
+        c.lineTo(x + d * hr * 0.24, hy + hr * 0.95);
+        c.lineTo(x + d * hr * 0.14, hy + hr * 0.42);
+      }
+      c.fill();
+      // dark-gold skull circlet
+      c.strokeStyle = "#9a6a14";
+      c.lineWidth = hr * 0.16;
+      c.beginPath();
+      c.arc(x, hy + hr * 0.15, hr * 0.98, Math.PI * 1.15, Math.PI * 1.85);
+      c.stroke();
+      for (let k = -1; k <= 1; k++) {
+        const kx = x + k * hr * 0.5;
+        const ky = hy - hr * 0.74 + Math.abs(k) * hr * 0.16;
+        fillDisc(c, kx, ky, hr * 0.16, "#f2ead6");
+        c.fillStyle = "#1a0a10";
+        c.fillRect(kx - hr * 0.09, ky - hr * 0.03, hr * 0.06, hr * 0.06);
+        c.fillRect(kx + hr * 0.03, ky - hr * 0.03, hr * 0.06, hr * 0.06);
+      }
+    }
+    return hy - hr * 2.3;
+  }
+
+  /** Mahishasura: sweeping metallic buffalo horns, nose ring, heavy plate, battle mace. */
+  private drawMahishasura(x: number, gy: number, r: number, bob: number, step: number, p: AsuraPal, anim: number): number {
+    const c = this.ctx;
+    const w = 1.18;
+    const by = gy - r * 1.35 - bob;
+    const shY = by - r * 0.5;
+    const swing = Math.sin(anim * 1.2) * 0.15;
+    this.asuraLegs(x, gy, by, r, w, step, p);
+    this.asuraTorso(x, by, r, w, p, true);
+    if (!p.flash) {
+      c.fillStyle = "#ffcf5a";
+      c.beginPath();
+      for (let k = 0; k < 4; k++) {
+        for (const d of SIDES) {
+          const rx = x + d * r * 0.32 * w;
+          const ry = by - r * 0.32 + k * r * 0.15;
+          c.moveTo(rx + r * 0.04, ry);
+          c.arc(rx, ry, r * 0.04, 0, TAU);
+        }
+      }
+      c.fill();
+    }
+    const lhx = x - r * 1.05 * w;
+    const lhy = by + r * 0.3 - step * 0.35;
+    strokeLimb(c, x - r * 0.72 * w, shY, x - r * 1.1 * w, by - r * 0.06, lhx, lhy, r * 0.3 * w, p.skin);
+    const rhx = x + r * 1.12 * w;
+    const rhy = by - r * 0.92 + step * 0.2;
+    strokeLimb(c, x + r * 0.72 * w, shY, x + r * 1.25 * w, by - r * 0.32, rhx, rhy, r * 0.3 * w, p.skin);
+    this.bigMace(rhx, rhy, r * 1.3, 0.28 + swing, r * 0.36, p, false);
+    fillDisc(c, lhx, lhy, r * 0.19 * w, p.skin);
+    fillDisc(c, rhx, rhy, r * 0.19 * w, p.skin);
+    this.pauldron(x - r * 0.72 * w, shY + r * 0.04, r * w, -1, p);
+    this.pauldron(x + r * 0.72 * w, shY + r * 0.04, r * w, 1, p);
+    const hy = by - r * 0.95;
+    const hr = r * 0.52;
+    this.buffaloHorns(x, hy, hr, p);
+    c.fillStyle = p.skin;
+    for (const d of SIDES) {
+      c.beginPath();
+      c.ellipse(x + d * hr * 1.05, hy - hr * 0.05, hr * 0.32, hr * 0.14, d * 0.35, 0, TAU);
+      c.fill();
+    }
+    this.asuraHead(x, hy, hr, p, 0.1, false);
+    if (!p.flash) {
+      ell(c, x, hy + hr * 0.55, hr * 0.52, hr * 0.34, "#7a5848");
+      c.fillStyle = "#1a0a08";
+      for (const d of SIDES) {
+        c.beginPath();
+        c.ellipse(x + d * hr * 0.2, hy + hr * 0.52, hr * 0.08, hr * 0.12, d * 0.3, 0, TAU);
+        c.fill();
+      }
+      c.strokeStyle = "#ffd34d";
+      c.lineWidth = Math.max(1, hr * 0.08);
+      c.beginPath();
+      c.arc(x, hy + hr * 0.8, hr * 0.17, 0, TAU);
+      c.stroke();
+    }
+    return hy - hr * 2.0;
+  }
+
+  /** Kumbhakarna: colossal broad giant, roaring tusked mouth, huge spiked iron gada. */
+  private drawKumbhakarna(x: number, gy: number, r: number, bob: number, step: number, p: AsuraPal, anim: number): number {
+    const c = this.ctx;
+    const w = 1.42;
+    const by = gy - r * 1.35 - bob * 0.6;
+    const shY = by - r * 0.5;
+    this.asuraLegs(x, gy, by, r, w, step * 0.7, p);
+    this.asuraTorso(x, by, r, w, p, false);
+    if (!p.flash) {
+      ell(c, x, by + r * 0.02, r * 0.5 * w, r * 0.32, "#9a6234");
+      fillDisc(c, x, by + r * 0.08, r * 0.035, "#3a200c");
+      c.fillStyle = p.trim;
+      c.fillRect(x - r * 0.54 * w, by + r * 0.28, r * 1.08 * w, r * 0.14);
+    }
+    const lhx = x - r * 1.15 * w;
+    const lhy = by + r * 0.3 - step * 0.3;
+    strokeLimb(c, x - r * 0.72 * w, shY, x - r * 1.18 * w, by - r * 0.1, lhx, lhy, r * 0.36, p.skin);
+    const rhx = x + r * 1.05 * w;
+    const rhy = by - r * 0.62 + step * 0.15;
+    strokeLimb(c, x + r * 0.72 * w, shY, x + r * 1.2 * w, by - r * 0.1, rhx, rhy, r * 0.36, p.skin);
+    this.bigMace(rhx, rhy, r * 1.55, -0.32 + Math.sin(anim * 1.1) * 0.08, r * 0.46, p, true);
+    this.bracer(x - r * 1.18 * w, by - r * 0.1, lhx, lhy, r * 0.36, p);
+    this.bracer(x + r * 1.2 * w, by - r * 0.1, rhx, rhy, r * 0.36, p);
+    fillDisc(c, lhx, lhy, r * 0.22, p.skin);
+    fillDisc(c, rhx, rhy, r * 0.22, p.skin);
+    const hr = r * 0.56;
+    const hy = by - r * 1.0;
+    // messy hair topknot
+    c.fillStyle = p.flash ? "#ffffff" : "#1e120a";
+    c.beginPath();
+    for (let i = 0; i <= 10; i++) {
+      const a = Math.PI * (1.05 + i * 0.09);
+      const R = hr * (i % 2 ? 1.05 : 1.45 + hash01(i, 3) * 0.25);
+      const px = x + Math.cos(a) * R;
+      const py = hy - hr * 0.1 + Math.sin(a) * R;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+    c.fill();
+    this.curvedHorns(x, hy, hr, p, 0.6);
+    fillDisc(c, x - hr * 0.98, hy + hr * 0.1, hr * 0.2, p.skin);
+    fillDisc(c, x + hr * 0.98, hy + hr * 0.1, hr * 0.2, p.skin);
+    if (!p.flash) {
+      c.strokeStyle = "#ffcf2e";
+      c.lineWidth = Math.max(1, hr * 0.08);
+      c.beginPath();
+      for (const d of SIDES) {
+        c.moveTo(x + d * hr * 0.98 + hr * 0.18, hy + hr * 0.45);
+        c.arc(x + d * hr * 0.98, hy + hr * 0.45, hr * 0.18, 0, TAU);
+      }
+      c.stroke();
+    }
+    this.asuraHead(x, hy, hr, p, 0.75 + Math.sin(anim * 2.2) * 0.25, true);
+    return hy - hr * 1.75;
+  }
+
+  /** Indrajit: violet & emerald-gold war-helm with crescent crest, serpent-aura bow. */
+  private drawIndrajit(x: number, gy: number, r: number, bob: number, step: number, p: AsuraPal, anim: number): number {
+    const c = this.ctx;
+    const by = gy - r * 1.35 - bob;
+    const shY = by - r * 0.5;
+    this.asuraLegs(x, gy, by, r, 1, step, p);
+    this.asuraTorso(x, by, r, 1, p, true);
+    if (!p.flash) {
+      c.strokeStyle = "#1fe08a";
+      c.lineWidth = Math.max(1, r * 0.06);
+      c.beginPath();
+      c.moveTo(x - r * 0.4, by - r * 0.3);
+      c.lineTo(x, by - r * 0.05);
+      c.lineTo(x + r * 0.4, by - r * 0.3);
+      c.moveTo(x - r * 0.36, by - r * 0.1);
+      c.lineTo(x, by + r * 0.15);
+      c.lineTo(x + r * 0.36, by - r * 0.1);
+      c.stroke();
+      fillDisc(c, x, by - r * 0.12, r * 0.1, "#3dffa8");
+    }
+    const bx = x - r * 1.3;
+    const bY = by - r * 0.55;
+    strokeLimb(c, x - r * 0.7, shY, x - r * 1.02, by - r * 0.58, bx, bY, r * 0.26, p.skin);
+    const pullX = x - r * 0.42;
+    this.serpentBow(bx, bY, r, pullX, bY, p, anim);
+    strokeLimb(c, x + r * 0.7, shY, x + r * 0.2, by - r * 0.62, pullX, bY, r * 0.26, p.skin);
+    fillDisc(c, bx, bY, r * 0.16, p.skin);
+    fillDisc(c, pullX, bY, r * 0.16, p.skin);
+    this.pauldron(x - r * 0.72, shY + r * 0.04, r, -1, p);
+    this.pauldron(x + r * 0.72, shY + r * 0.04, r, 1, p);
+    const hy = by - r * 0.95;
+    const hr = r * 0.5;
+    this.asuraHead(x, hy, hr, p, 0.15, false);
+    this.warHelm(x, hy, hr, p);
+    return hy - hr * 2.5;
+  }
+
+  /** Dashanana: ten crowned heads on a golden arc, Lankan gold armour, six armed hands. */
+  private drawDashanana(x: number, gy: number, r: number, bob: number, step: number, p: AsuraPal, anim: number): number {
+    const c = this.ctx;
+    const w = 1.2;
+    const by = gy - r * 1.35 - bob;
+    const shY = by - r * 0.5;
+    const hy = by - r * 1.0;
+    const hr = r * 0.46;
+    const acy = hy + hr * 0.5;
+    const AR = hr * 2.7;
+    if (!p.flash) {
+      c.strokeStyle = "#ffcf2e";
+      c.lineWidth = hr * 0.32;
+      c.beginPath();
+      c.ellipse(x, acy, AR, AR * 0.9, 0, Math.PI * 1.02, Math.PI * 1.98);
+      c.stroke();
+      c.strokeStyle = "#fff1a8";
+      c.lineWidth = hr * 0.08;
+      c.stroke();
+    }
+    // nine flanking crowned heads (outer first so inner ones overlap)
+    for (let j = 0; j < 9; j++) {
+      const i = j % 2 === 0 ? j / 2 : 8 - (j - 1) / 2;
+      const a = Math.PI * (1.06 + (i / 8) * 0.88);
+      this.crownedMiniHead(x + Math.cos(a) * AR, acy + Math.sin(a) * AR * 0.9, hr * 0.62, p, anim + i * 0.7);
+    }
+    this.asuraLegs(x, gy, by, r, w, step, p);
+    // rear arms (behind the torso): low fists, mid arms with scimitar & club
+    for (const d of SIDES) {
+      for (let k = 0; k < 2; k++) {
+        const hx = x + d * r * (k === 0 ? 1.35 : 1.62) * w;
+        const hyy = k === 0 ? by + r * 0.32 : by - r * 0.3;
+        const ex = x + d * r * (k === 0 ? 1.15 : 1.32) * w;
+        const ey = k === 0 ? by - r * 0.05 : by - r * 0.52;
+        strokeLimb(c, x + d * r * 0.66 * w, shY + r * 0.1, ex, ey, hx, hyy, r * 0.22, p.skin);
+        this.bracer(ex, ey, hx, hyy, r * 0.22, p);
+        if (k === 1) {
+          if (d > 0) this.scimitar(hx, hyy, r * 0.8, 0.9, p);
+          else this.spikedClub(hx, hyy, r * 0.8, -0.9, p);
+        }
+        fillDisc(c, hx, hyy, r * 0.14, p.skin);
+      }
+    }
+    this.asuraTorso(x, by, r, w, p, true);
+    if (!p.flash) {
+      c.fillStyle = "rgba(255,255,255,0.35)";
+      c.beginPath();
+      c.moveTo(x - r * 0.45 * w, by - r * 0.4);
+      c.lineTo(x - r * 0.22 * w, by - r * 0.46);
+      c.lineTo(x - r * 0.36 * w, by + r * 0.25);
+      c.lineTo(x - r * 0.5 * w, by + r * 0.2);
+      c.closePath();
+      c.fill();
+      fillDisc(c, x, by - r * 0.12, r * 0.13, "#ff1a3c");
+      fillDisc(c, x - r * 0.03, by - r * 0.15, r * 0.04, "#ffd0d8");
+    }
+    // front arms: sword (right) & shield (left)
+    for (const d of SIDES) {
+      const hx = x + d * r * 1.28 * w;
+      const hyy = by - r * 1.0 + d * step * 0.2;
+      const ex = x + d * r * 1.3 * w;
+      const ey = by - r * 0.55;
+      strokeLimb(c, x + d * r * 0.72 * w, shY, ex, ey, hx, hyy, r * 0.27, p.skin);
+      this.bracer(ex, ey, hx, hyy, r * 0.27, p);
+      if (d > 0) this.sword(hx, hyy, r * 1.25, 0.35 + Math.sin(anim * 1.3) * 0.15, p);
+      fillDisc(c, hx, hyy, r * 0.17, p.skin);
+      if (d < 0) this.shield(hx - r * 0.05, hyy + r * 0.05, r * 0.48, p);
+      this.pauldron(x + d * r * 0.72 * w, shY + r * 0.04, r * w, d, p);
+    }
+    this.asuraHead(x, hy, hr * 1.12, p, 0.3 + Math.max(0, Math.sin(anim * 2)) * 0.3, true);
+    this.goldCrown(x, hy, hr * 1.12, p, 1.25);
+    return acy - AR * 0.9 - hr * 0.62 * 1.6;
   }
 
   // ── Projectiles ───────────────────────────────────────────
 
-  private drawProjectiles(list: readonly Projectile[], skin: SkinDef, fever: boolean): void {
+  private pX = 0;
+  private pY = 0;
+  private pA = 0;
+  private pS = 0;
+
+  /** Screen pose of a projectile: position, heading angle and px-per-unit scale. */
+  private projPose(p: Projectile): void {
+    const tz = p.z - p.vz * 0.03;
+    this.pX = this.sx(p.x, p.z);
+    this.pY = this.sy(p.z, 0.09);
+    const dx = this.pX - this.sx(p.x - p.vx * 0.03, tz);
+    const dy = this.pY - this.sy(tz, 0.09);
+    this.pA = dx * dx + dy * dy > 0.04 ? Math.atan2(dy, dx) : -Math.PI / 2;
+    this.pS = this.u * this.scaleAt(p.z);
+  }
+
+  private drawProjectiles(list: readonly Projectile[], skin: SkinDef, fever: boolean, t: number): void {
     const c = this.ctx;
     c.save();
     c.globalCompositeOperation = "lighter";
@@ -970,86 +1855,118 @@ export class Renderer {
       c.stroke();
     }
     c.globalAlpha = 1;
-    c.lineCap = "butt";
-    // pass 2: weapon heads
+    c.lineJoin = "round";
+    // pass 2: iconic weapon heads (one transform per projectile, reset via cached base matrix)
+    const base = c.getTransform();
+    const fv = fever ? 1.15 : 1;
     for (const p of list) {
-      const s = this.scaleAt(p.z);
-      const x = this.sx(p.x, p.z);
-      const y = this.sy(p.z, 0.09);
-      const sz = this.u * s;
+      this.projPose(p);
+      const x = this.pX;
+      const y = this.pY;
+      const sz = this.pS;
       switch (p.weapon) {
         case "bow": {
-          const tz = p.z + 0.05;
-          const tx = this.sx(p.x - p.vx * 0.02, tz);
-          const ty = this.sy(tz, 0.09);
-          c.strokeStyle = "#ffcf4a";
-          c.lineWidth = Math.max(1.2, sz * 0.012);
+          // golden divya arrow: metallic head, shaft, glowing V-fletching + comet trail
+          const L = sz * 0.085 * fv;
+          const W = sz * 0.018 * fv;
+          c.globalCompositeOperation = "lighter";
+          this.drawGlow("#ffd34d", x, y, sz * 0.045 * fv, 0.85);
+          c.translate(x, y);
+          c.rotate(this.pA);
+          c.fillStyle = "rgba(255,206,80,0.5)";
           c.beginPath();
-          c.moveTo(tx, ty);
-          c.lineTo(x, y);
-          c.stroke();
-          this.drawGlow("#ffd34d", x, y, sz * 0.035);
+          c.moveTo(-L * 0.6, -W * 0.7);
+          c.lineTo(-L * 2.6, 0);
+          c.lineTo(-L * 0.6, W * 0.7);
+          c.closePath();
+          c.fill();
+          c.globalCompositeOperation = "source-over";
+          arrowShape(c, L, W);
+          c.globalCompositeOperation = "lighter";
+          fletching(c, L, W);
+          c.setTransform(base);
           break;
         }
         case "agneyastra": {
-          this.drawGlow("#ff6a1a", x, y + sz * 0.02, sz * 0.07, 0.6);
-          this.drawGlow("#ffcc33", x, y, sz * 0.045);
+          // layered blazing fireball with flickering trailing tongues
+          const R = sz * 0.042 * fv;
+          c.globalCompositeOperation = "lighter";
+          this.drawGlow("#ff4a12", x, y, R * 3.4, 0.55);
+          c.translate(x, y);
+          c.rotate(this.pA);
+          flameTongues(c, R, t, p.spin);
+          c.globalCompositeOperation = "source-over";
+          fillDisc(c, 0, 0, R, "#ff5a14");
+          c.globalCompositeOperation = "lighter";
+          fillDisc(c, R * 0.1, 0, R * 0.72, "#ffc23a");
+          fillDisc(c, R * 0.18, 0, R * 0.4, "#ffffff");
+          c.setTransform(base);
           break;
         }
         case "chakra": {
-          const r = sz * 0.04;
-          this.drawGlow("#ffd34d", x, y, r * 2.2, 0.7);
-          c.save();
+          // 12-tooth serrated Sudarshana with ring, lotus hub and spin-blur
+          const r = sz * 0.044 * fv;
+          const spin = p.spin * 1.6;
+          c.globalCompositeOperation = "lighter";
+          this.drawGlow("#ffd34d", x, y, r * 2.8, 0.7);
           c.translate(x, y);
-          c.scale(1, 0.55);
-          c.rotate(p.spin);
-          c.fillStyle = "#ffe066";
+          c.scale(1, 0.62);
+          c.strokeStyle = "rgba(255,214,90,0.55)";
+          c.lineWidth = r * 0.3;
           c.beginPath();
-          for (let i = 0; i < 16; i++) {
-            const a = (i / 16) * TAU;
-            const rr = i % 2 ? r : r * 1.35;
-            c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
-          }
-          c.closePath();
-          c.fill();
-          c.fillStyle = "#ff9a1a";
-          c.beginPath();
-          c.arc(0, 0, r * 0.45, 0, TAU);
-          c.fill();
-          c.restore();
+          c.arc(0, 0, r * 1.62, spin, spin + 1.9);
+          c.moveTo(Math.cos(spin + Math.PI) * r * 1.62, Math.sin(spin + Math.PI) * r * 1.62);
+          c.arc(0, 0, r * 1.62, spin + Math.PI, spin + Math.PI + 1.9);
+          c.stroke();
+          c.rotate(spin);
+          c.globalCompositeOperation = "source-over";
+          chakraShape(c, r, 0.6);
+          c.setTransform(base);
+          c.globalCompositeOperation = "lighter";
+          this.drawGlow("#ff4d6d", x, y, r * 0.8, 0.7);
           break;
         }
         case "vajra": {
-          const tz = p.z + 0.08;
-          c.strokeStyle = "#bff6ff";
-          c.lineWidth = Math.max(1.5, sz * 0.014);
-          c.beginPath();
-          c.moveTo(x, y);
-          for (let i = 1; i <= 4; i++) {
-            const zz = p.z + (0.08 * i) / 4;
-            c.lineTo(this.sx(p.x + (Math.random() - 0.5) * 0.04, zz), this.sy(zz, 0.09));
-          }
-          c.lineTo(this.sx(p.x, tz), this.sy(tz, 0.09));
-          c.stroke();
-          this.drawGlow("#5fe3ff", x, y, sz * 0.07, 0.9);
+          // double-ended diamond thunderbolt with crackling arcs
+          const L = sz * 0.075 * fv;
+          const W = L * 0.2;
+          c.globalCompositeOperation = "lighter";
+          this.drawGlow("#5fe3ff", x, y, L * 1.5, 0.85);
+          c.translate(x, y);
+          c.rotate(this.pA);
+          c.globalCompositeOperation = "source-over";
+          vajraShape(c, L, W, 0.6);
+          c.globalCompositeOperation = "lighter";
+          c.strokeStyle = "#e8fdff";
+          lightningArcs(c, L, L * 0.9, 3, Math.max(1, sz * 0.006));
+          c.setTransform(base);
           break;
         }
         case "brahmastra": {
-          this.drawGlow("#ff5cf0", x, y, sz * 0.08, 0.7);
-          c.save();
+          // cosmic lotus-tip lance, orbiting ring, prismatic plasma wake
+          const L = sz * 0.11 * fv;
+          const W = L * 0.13;
+          c.globalCompositeOperation = "lighter";
+          this.drawGlow("#ff5cf0", x, y, L * 0.95, 0.7);
           c.translate(x, y);
-          c.rotate(p.spin * 0.5);
-          c.fillStyle = "#fff2a8";
-          const r = sz * 0.04;
-          c.beginPath();
-          for (let i = 0; i < 8; i++) {
-            const a = (i / 8) * TAU;
-            const rr = i % 2 ? r * 0.35 : r;
-            c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+          c.rotate(this.pA);
+          for (let k = 0; k < 3; k++) {
+            const off = (k - 1) * W * 0.9;
+            const len = L * (1.9 + Math.sin(t * 20 + p.spin + k * 2) * 0.25);
+            c.fillStyle = PRISM[k] ?? "#ffffff";
+            c.beginPath();
+            c.moveTo(-L * 0.25, off - W * 0.55);
+            c.lineTo(-len, off * 2.4);
+            c.lineTo(-L * 0.25, off + W * 0.55);
+            c.closePath();
+            c.fill();
           }
-          c.closePath();
-          c.fill();
-          c.restore();
+          this.drawGlow("#fff2a8", L * 0.8, 0, L * 0.45, 0.9);
+          c.globalCompositeOperation = "source-over";
+          lanceShape(c, L, W, 0.8);
+          c.globalCompositeOperation = "lighter";
+          lanceRing(c, L, W, p.spin * 1.5, 0.6);
+          c.setTransform(base);
           break;
         }
       }
@@ -1080,7 +1997,21 @@ export class Renderer {
     const slots = this.formation(n);
     const inv = e.invulnTimer > 0 && Math.floor(t * 14) % 2 === 0;
     const running = e.phase === "playing";
-    for (const sl of slots) {
+    // the slot closest to front-centre is taken over by the Hero Commander
+    let cmd = 0;
+    let best = Infinity;
+    for (let i = 0; i < slots.length; i++) {
+      const sl = slots[i];
+      if (!sl) continue;
+      const d = sl.ox * sl.ox * 1.6 + (1 - sl.oz) * (1 - sl.oz);
+      if (d < best) {
+        best = d;
+        cmd = i;
+      }
+    }
+    for (let i = 0; i < slots.length; i++) {
+      const sl = slots[i];
+      if (!sl || i === cmd) continue;
       const wx = e.playerX + sl.ox * half;
       const wz = PLAYER_LINE_Z + sl.oz * 0.03;
       const s = this.scaleAt(wz);
@@ -1088,208 +2019,1072 @@ export class Renderer {
       const y = this.sy(wz);
       const size = 0.075 * this.u * s;
       const bounce = running ? Math.abs(Math.sin(t * 11 + sl.phase)) * size * 0.35 : Math.abs(Math.sin(t * 3 + sl.phase)) * size * 0.12;
-      this.drawWarrior(x, y, size, bounce, inv, t + sl.phase, skin);
+      this.drawWarrior(x, y, size, bounce, inv, t + sl.phase, skin, running);
     }
+    // Hero Commander: front-centre, 1.45x, holding the active astra
+    const wz = PLAYER_LINE_Z + 0.032;
+    const s = this.scaleAt(wz);
+    const size = 0.075 * this.u * s * 1.45;
+    const bounce = running ? Math.abs(Math.sin(t * 11)) * size * 0.22 : Math.abs(Math.sin(t * 3)) * size * 0.08;
+    this.drawCommander(this.sx(e.playerX, wz), this.sy(wz), size, bounce, inv, t, skin, e.effectiveWeapon, running);
   }
 
-  private drawWarrior(x: number, gy: number, s: number, bounce: number, ghost: boolean, t: number, skin: SkinDef): void {
+  /** Squad warrior — drawn in unit space (1 unit = s px, feet at origin). */
+  private drawWarrior(x: number, gy: number, s: number, bounce: number, ghost: boolean, t: number, skin: SkinDef, running: boolean): void {
     const c = this.ctx;
     // shadow
     c.fillStyle = "rgba(0,0,0,0.3)";
     c.beginPath();
     c.ellipse(x, gy, s * 0.45, s * 0.14, 0, 0, TAU);
     c.fill();
+    const id = skin.id;
+    const tone = toneOf(skin);
+    const run = running ? 1 : 0.25;
+    const sw = Math.sin(t * 11) * run;
+    const hy = -1.24;
+    c.save();
+    c.translate(x, gy - bounce);
+    c.scale(s, s);
+    c.lineCap = "round";
+    c.lineJoin = "round";
     if (ghost) c.globalAlpha = 0.55;
-    const y = gy - bounce;
-    const ex = SKIN_EXTRAS[skin.id];
-    const lw = Math.max(1, s * 0.07);
-    const headY = y - s * 1.24;
-    const haloY = y - s * 1.32;
-
-    // divine aura behind premium skins
-    if (skin.id !== "vanara" && !ghost) {
-      c.save();
-      c.globalCompositeOperation = "lighter";
-      const flick = skin.id === "hanuman" ? 0.85 + Math.sin(t * 9) * 0.15 : 1;
-      this.drawGlow(skin.haloColor, x, haloY, s * 0.75 * flick, 0.32);
-      c.restore();
-    }
-
-    // Hanuman's curled tail (behind body)
-    if (skin.id === "hanuman") {
-      const sw = Math.sin(t * 6) * s * 0.08;
-      c.strokeStyle = skin.primaryColor;
-      c.lineWidth = Math.max(1, s * 0.09);
-      c.lineCap = "round";
-      c.beginPath();
-      c.moveTo(x - s * 0.2, y - s * 0.55);
-      c.quadraticCurveTo(x - s * 0.75, y - s * 0.6 + sw, x - s * 0.62, y - s * 1.15 + sw);
-      c.quadraticCurveTo(x - s * 0.55, y - s * 1.35, x - s * 0.4, y - s * 1.2);
-      c.stroke();
-      c.lineCap = "butt";
-    }
-
-    // legs
-    c.fillStyle = ex.leg;
-    const leg = Math.sin(t * 11) * s * 0.1;
-    c.fillRect(x - s * 0.22, y - s * 0.5 + leg, s * 0.16, s * 0.5 - leg);
-    c.fillRect(x + s * 0.06, y - s * 0.5 - leg, s * 0.16, s * 0.5 + leg);
 
     // halo
-    c.strokeStyle = skin.haloColor;
-    c.lineWidth = lw;
-    if (skin.id === "shiva") {
-      // crescent-moon halo cradling the head (horns up)
-      c.fillStyle = skin.haloColor;
-      c.beginPath();
-      c.arc(x, haloY, s * 0.4, -Math.PI * 0.1, Math.PI * 1.1, false);
-      c.arc(x, haloY - s * 0.12, s * 0.33, Math.PI * 1.08, -Math.PI * 0.08, true);
-      c.closePath();
-      c.fill();
-    } else if (skin.id === "hanuman") {
-      // blazing sun-ring with flame spikes
-      c.lineWidth = lw * 1.3;
-      c.beginPath();
-      c.arc(x, haloY, s * 0.34, 0, TAU);
-      c.stroke();
+    if (id === "hanuman") {
       c.fillStyle = skin.haloColor;
       const spin = t * 2;
       c.beginPath();
       for (let i = 0; i < 8; i++) {
         const a = spin + (i / 8) * TAU;
-        c.moveTo(x + Math.cos(a - 0.14) * s * 0.36, haloY + Math.sin(a - 0.14) * s * 0.36);
-        c.lineTo(x + Math.cos(a) * s * 0.5, haloY + Math.sin(a) * s * 0.5);
-        c.lineTo(x + Math.cos(a + 0.14) * s * 0.36, haloY + Math.sin(a + 0.14) * s * 0.36);
+        c.moveTo(Math.cos(a - 0.16) * 0.34, hy - 0.08 + Math.sin(a - 0.16) * 0.34);
+        c.lineTo(Math.cos(a) * 0.5, hy - 0.08 + Math.sin(a) * 0.5);
+        c.lineTo(Math.cos(a + 0.16) * 0.34, hy - 0.08 + Math.sin(a + 0.16) * 0.34);
       }
       c.fill();
-    } else {
+      c.strokeStyle = "#ffd34d";
+      c.lineWidth = 0.08;
       c.beginPath();
-      c.arc(x, haloY, s * 0.34, 0, TAU);
+      c.arc(0, hy - 0.08, 0.34, 0, TAU);
+      c.stroke();
+    } else {
+      c.strokeStyle = id === "shiva" ? "rgba(217,194,255,0.7)" : skin.haloColor;
+      c.lineWidth = 0.07;
+      c.beginPath();
+      c.arc(0, hy - 0.08, 0.34, 0, TAU);
       c.stroke();
     }
 
-    // tunic
-    c.fillStyle = skin.primaryColor;
+    // fluttering cape / angavastram + Hanuman tail
+    this.heroCape(id, t, run);
+    if (id === "hanuman") this.heroTail(t, 1.1, false);
+
+    // running legs
+    c.strokeStyle = id === "arjuna" ? "#1c2f4f" : tone;
+    c.lineWidth = 0.15;
     c.beginPath();
-    c.moveTo(x - s * 0.36, y - s * 0.45);
-    c.lineTo(x - s * 0.28, y - s * 1.05);
-    c.lineTo(x + s * 0.28, y - s * 1.05);
-    c.lineTo(x + s * 0.36, y - s * 0.45);
+    c.moveTo(-0.11, -0.5);
+    c.lineTo(-0.12 + sw * 0.1, -0.03 - Math.max(0, sw) * 0.1);
+    c.moveTo(0.11, -0.5);
+    c.lineTo(0.12 - sw * 0.1, -0.03 - Math.max(0, -sw) * 0.1);
+    c.stroke();
+
+    // waist wrap
+    c.fillStyle = WAIST[id];
+    c.beginPath();
+    c.moveTo(-0.22, -0.64);
+    c.lineTo(0.22, -0.64);
+    c.lineTo(0.28, -0.36);
+    c.lineTo(-0.28, -0.36);
     c.closePath();
     c.fill();
-    // chest plate
-    c.fillStyle = skin.accentColor;
-    c.fillRect(x - s * 0.2, y - s * 1.0, s * 0.4, s * 0.22);
+    if (id === "shiva") {
+      c.strokeStyle = "#1a0e08";
+      c.lineWidth = 0.04;
+      c.beginPath();
+      c.moveTo(-0.12, -0.62);
+      c.lineTo(-0.15, -0.42);
+      c.moveTo(0.1, -0.62);
+      c.lineTo(0.13, -0.42);
+      c.stroke();
+    }
+
+    // torso
+    c.fillStyle = id === "hanuman" ? "#ff4a1a" : id === "arjuna" ? "#1fb8ff" : tone;
+    c.beginPath();
+    c.moveTo(-0.2, -0.62);
+    c.lineTo(-0.31, -1.02);
+    c.lineTo(0.31, -1.02);
+    c.lineTo(0.2, -0.62);
+    c.closePath();
+    c.fill();
+    switch (id) {
+      case "vanara":
+        c.strokeStyle = "#ff8f1f";
+        c.lineWidth = 0.08;
+        c.beginPath();
+        c.moveTo(-0.27, -0.98);
+        c.lineTo(0.2, -0.66);
+        c.stroke();
+        break;
+      case "hanuman":
+        c.strokeStyle = "#ffffff";
+        c.lineWidth = 0.035;
+        c.beginPath();
+        c.moveTo(-0.27, -0.98);
+        c.lineTo(0.2, -0.66);
+        c.stroke();
+        break;
+      case "arjuna":
+        c.fillStyle = "#dfe8f2";
+        c.fillRect(-0.16, -0.98, 0.32, 0.16);
+        break;
+      case "shiva":
+        c.strokeStyle = "#6b3a1a";
+        c.lineWidth = 0.05;
+        c.beginPath();
+        c.arc(0, -1.04, 0.17, 0.2 * Math.PI, 0.8 * Math.PI);
+        c.stroke();
+        break;
+    }
+    c.fillStyle = "#ffcf2e";
+    c.fillRect(-0.23, -0.67, 0.46, 0.06);
+
+    // arms
+    c.strokeStyle = tone;
+    c.lineWidth = 0.1;
+    c.beginPath();
+    c.moveTo(-0.28, -0.98);
+    c.lineTo(-0.38, -0.62 + sw * 0.05);
+    c.moveTo(0.28, -0.98);
+    c.lineTo(0.38, -1.0);
+    c.stroke();
 
     // head
-    c.fillStyle = skin.skinTone;
-    c.beginPath();
-    c.arc(x, headY, s * 0.2, 0, TAU);
-    c.fill();
+    if (id === "hanuman" || id === "vanara") {
+      fillDisc(c, -0.18, hy + 0.01, 0.065, tone);
+      fillDisc(c, 0.18, hy + 0.01, 0.065, tone);
+    }
+    fillDisc(c, 0, hy, 0.2, tone);
+    if (id === "hanuman") ell(c, 0, hy + 0.08, 0.12, 0.08, "#f7c08a");
 
-    // crown / headgear
-    switch (skin.id) {
+    // headgear
+    switch (id) {
       case "vanara":
         c.fillStyle = "#ffcf2e";
         c.beginPath();
-        c.moveTo(x - s * 0.2, y - s * 1.3);
-        c.lineTo(x, y - s * 1.62);
-        c.lineTo(x + s * 0.2, y - s * 1.3);
+        c.moveTo(-0.2, hy - 0.08);
+        c.lineTo(0.2, hy - 0.08);
+        c.lineTo(0.15, hy - 0.24);
+        c.lineTo(0.09, hy - 0.24);
+        c.lineTo(0, hy - 0.46);
+        c.lineTo(-0.09, hy - 0.24);
+        c.lineTo(-0.15, hy - 0.24);
         c.closePath();
         c.fill();
+        fillDisc(c, 0, hy - 0.15, 0.04, "#ff2d1a");
         break;
       case "hanuman":
-        // tall three-tier gold mukut with vermilion jewel
         c.fillStyle = skin.accentColor;
         c.beginPath();
-        c.moveTo(x - s * 0.22, y - s * 1.3);
-        c.lineTo(x - s * 0.17, y - s * 1.52);
-        c.lineTo(x - s * 0.08, y - s * 1.44);
-        c.lineTo(x, y - s * 1.74);
-        c.lineTo(x + s * 0.08, y - s * 1.44);
-        c.lineTo(x + s * 0.17, y - s * 1.52);
-        c.lineTo(x + s * 0.22, y - s * 1.3);
+        c.moveTo(-0.22, -1.3);
+        c.lineTo(-0.17, -1.52);
+        c.lineTo(-0.08, -1.44);
+        c.lineTo(0, -1.74);
+        c.lineTo(0.08, -1.44);
+        c.lineTo(0.17, -1.52);
+        c.lineTo(0.22, -1.3);
         c.closePath();
         c.fill();
-        c.fillStyle = "#ff2d1a";
-        c.beginPath();
-        c.arc(x, y - s * 1.4, s * 0.045, 0, TAU);
-        c.fill();
+        fillDisc(c, 0, -1.4, 0.045, "#ff2d1a");
         break;
-      case "arjuna":
-        // silver diadem band + crest feather
-        c.fillStyle = skin.accentColor;
-        c.fillRect(x - s * 0.21, y - s * 1.36, s * 0.42, s * 0.07);
+      case "arjuna": {
+        const f = Math.sin(t * 8) * 0.04;
+        c.strokeStyle = "#ffffff";
+        c.lineWidth = 0.06;
         c.beginPath();
-        c.moveTo(x - s * 0.06, y - s * 1.36);
-        c.lineTo(x, y - s * 1.56);
-        c.lineTo(x + s * 0.06, y - s * 1.36);
-        c.closePath();
-        c.fill();
-        c.strokeStyle = skin.primaryColor;
-        c.lineWidth = lw;
-        c.beginPath();
-        c.moveTo(x + s * 0.08, y - s * 1.4);
-        c.quadraticCurveTo(x + s * 0.26, y - s * 1.6, x + s * 0.18, y - s * 1.75);
+        c.moveTo(0.04, -1.6);
+        c.quadraticCurveTo(0.26 + f, -1.72, 0.3 + f, -1.92);
         c.stroke();
-        break;
-      case "shiva":
-        // jata topknot
-        c.fillStyle = ex.hair;
+        c.fillStyle = "#dfe8f2";
         c.beginPath();
-        c.ellipse(x, y - s * 1.46, s * 0.12, s * 0.15, 0, 0, TAU);
+        c.moveTo(-0.2, -1.32);
+        c.lineTo(-0.16, -1.5);
+        c.lineTo(-0.06, -1.46);
+        c.lineTo(0, -1.66);
+        c.lineTo(0.06, -1.46);
+        c.lineTo(0.16, -1.5);
+        c.lineTo(0.2, -1.32);
+        c.closePath();
         c.fill();
-        c.fillStyle = skin.accentColor;
-        c.fillRect(x - s * 0.1, y - s * 1.38, s * 0.2, s * 0.04);
+        fillDisc(c, 0, -1.42, 0.035, "#5ff2ff");
+        break;
+      }
+      case "shiva":
+        ell(c, 0, -1.5, 0.13, 0.17, "#1a0e2e");
+        c.strokeStyle = "#ffffff";
+        c.lineWidth = 0.05;
+        c.beginPath();
+        c.arc(-0.07, -1.54, 0.09, Math.PI * 0.55, Math.PI * 1.45);
+        c.stroke();
+        fillDisc(c, 0, hy - 0.09, 0.03, "#ff4d8a");
         break;
     }
 
-    // weapon
-    c.strokeStyle = ex.weapon;
-    c.lineWidth = lw;
-    switch (skin.id) {
+    // signature weapon
+    switch (id) {
       case "vanara":
       case "arjuna":
+        c.strokeStyle = id === "arjuna" ? "#e6eef8" : "#ffcf2e";
+        c.lineWidth = 0.07;
         c.beginPath();
-        c.arc(x + s * 0.34, y - s * 0.95, s * 0.34, -Math.PI * 0.55, Math.PI * 0.55);
+        c.arc(0.34, -0.95, 0.34, -Math.PI * 0.55, Math.PI * 0.55);
         c.stroke();
-        if (skin.id === "arjuna") {
-          // Gandiva string
-          c.strokeStyle = "rgba(191,246,255,0.7)";
-          c.lineWidth = Math.max(0.6, lw * 0.4);
-          c.beginPath();
-          c.moveTo(x + s * 0.28, y - s * 1.27);
-          c.lineTo(x + s * 0.28, y - s * 0.63);
-          c.stroke();
-        }
+        c.strokeStyle = id === "arjuna" ? "rgba(127,232,255,0.95)" : "rgba(255,241,194,0.85)";
+        c.lineWidth = 0.025;
+        c.beginPath();
+        c.moveTo(0.28, -1.27);
+        c.lineTo(0.28, -0.63);
+        c.stroke();
+        break;
+      case "hanuman":
+        this.heroGada(0.38, -1.0, 0.25, 0.55);
+        break;
+      case "shiva":
+        this.heroTrishul(0.4, -0.95, 0.6, t, false);
+        break;
+    }
+    fillDisc(c, 0.38, -1.0, 0.055, tone);
+    c.restore();
+  }
+
+  // ── Hero Commander ────────────────────────────────────────
+
+  /** Front-centre Hero Commander — unit space, crisp mythological detail + active astra. */
+  private drawCommander(
+    x: number,
+    gy: number,
+    S: number,
+    bounce: number,
+    ghost: boolean,
+    t: number,
+    skin: SkinDef,
+    weapon: WeaponId,
+    running: boolean,
+  ): void {
+    const c = this.ctx;
+    const id = skin.id;
+    const tone = toneOf(skin);
+    const run = running ? 1 : 0.25;
+    const ph = t * 11;
+    const sw = Math.sin(ph) * run;
+    const fx = !ghost;
+    const hy = -1.27;
+
+    // ground shadow + golden command ring
+    c.fillStyle = "rgba(0,0,0,0.38)";
+    c.beginPath();
+    c.ellipse(x, gy, S * 0.6, S * 0.18, 0, 0, TAU);
+    c.fill();
+    c.strokeStyle = "rgba(255,207,90,0.6)";
+    c.lineWidth = Math.max(1, S * 0.035);
+    c.beginPath();
+    c.ellipse(x, gy, S * 0.74, S * 0.22, 0, 0, TAU);
+    c.stroke();
+
+    c.save();
+    c.translate(x, gy - bounce);
+    c.scale(S, S);
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    if (ghost) c.globalAlpha = 0.55;
+
+    if (fx) this.addGlow(skin.haloColor, 0, -0.95, 1.15, 0.22);
+    this.heroHalo(skin, hy, t, fx);
+    this.heroCape(id, t, run);
+    if (id === "hanuman") this.heroTail(t, 1.25, fx);
+    this.heroLegs(id, tone, ph, run);
+    this.heroWaist(id, sw);
+    this.heroTorso(id, tone, fx);
+
+    // left arm + signature weapon
+    const lhx = -0.45;
+    const lhy = -0.74 + sw * 0.02;
+    strokeLimb(c, -0.3, -0.97, -0.47, -0.86, lhx, lhy, 0.11, tone);
+    fillDisc(c, -0.39, -0.92, 0.055, "#ffcf2e");
+    if (id === "hanuman") this.heroGada(lhx, lhy, -0.3, 1);
+    else if (id === "shiva") this.heroTrishul(lhx, lhy, 1, t, fx);
+    else if (id === "arjuna" && weapon !== "bow") this.heroBow(lhx - 0.02, lhy, Math.PI, 0.9, true, false, fx);
+    fillDisc(c, lhx, lhy, 0.065, tone);
+
+    this.heroHead(skin, tone, hy, t, fx);
+
+    // right arm + active astra held out front
+    const rhx = 0.58;
+    const rhy = -1.15 + sw * 0.015;
+    strokeLimb(c, 0.3, -0.97, 0.52, -0.95, rhx, rhy, 0.11, tone);
+    fillDisc(c, 0.42, -0.96, 0.055, "#ffcf2e");
+    this.heroAstra(weapon, skin, rhx, rhy, t, fx);
+    fillDisc(c, rhx, rhy, 0.065, tone);
+    c.restore();
+  }
+
+  private heroHalo(skin: SkinDef, hy: number, t: number, fx: boolean): void {
+    const c = this.ctx;
+    switch (skin.id) {
+      case "vanara":
+        if (fx) this.addGlow("#ffe178", 0, hy, 0.55, 0.35);
+        c.fillStyle = "rgba(255,225,120,0.18)";
+        c.beginPath();
+        c.arc(0, hy, 0.36, 0, TAU);
+        c.fill();
+        c.strokeStyle = "#ffe178";
+        c.lineWidth = 0.035;
+        c.stroke();
         break;
       case "hanuman": {
-        // gada
-        c.strokeStyle = "#7a3a10";
+        // blazing radiant sun-halo
+        if (fx) this.addGlow("#ff8a1a", 0, hy, 0.9, 0.55 + Math.sin(t * 9) * 0.12);
+        const spin = t * 1.6;
+        c.fillStyle = "#ffb02e";
         c.beginPath();
-        c.moveTo(x + s * 0.3, y - s * 0.55);
-        c.lineTo(x + s * 0.42, y - s * 1.15);
+        for (let i = 0; i < 14; i++) {
+          const a = spin + (i / 14) * TAU;
+          const len = i % 2 ? 0.5 : 0.62 + Math.sin(t * 12 + i) * 0.04;
+          c.moveTo(Math.cos(a - 0.16) * 0.36, hy + Math.sin(a - 0.16) * 0.36);
+          c.lineTo(Math.cos(a) * len, hy + Math.sin(a) * len);
+          c.lineTo(Math.cos(a + 0.16) * 0.36, hy + Math.sin(a + 0.16) * 0.36);
+        }
+        c.fill();
+        fillDisc(c, 0, hy, 0.37, "#ffd34d");
+        fillDisc(c, 0, hy, 0.31, "#ff8a1a");
+        break;
+      }
+      case "arjuna":
+        if (fx) this.addGlow("#5ff2ff", 0, hy, 0.6, 0.45);
+        c.strokeStyle = "#7fe8ff";
+        c.lineWidth = 0.03;
+        c.beginPath();
+        c.arc(0, hy, 0.36, 0, TAU);
         c.stroke();
-        c.fillStyle = skin.accentColor;
+        c.strokeStyle = "rgba(255,255,255,0.7)";
+        c.lineWidth = 0.012;
         c.beginPath();
-        c.arc(x + s * 0.44, y - s * 1.22, s * 0.14, 0, TAU);
+        c.arc(0, hy, 0.41, 0, TAU);
+        c.stroke();
+        break;
+      case "shiva":
+        if (fx) this.addGlow("#9b7dff", 0, hy, 0.8, 0.5);
+        c.strokeStyle = "#d9c2ff";
+        c.lineWidth = 0.025;
+        c.beginPath();
+        c.arc(0, hy, 0.4, 0, TAU);
+        c.stroke();
+        break;
+    }
+  }
+
+  private heroCape(id: SkinId, t: number, run: number): void {
+    const c = this.ctx;
+    const amp = 0.035 + run * 0.035;
+    const f1 = Math.sin(t * 9) * amp;
+    const f2 = Math.sin(t * 9 + 1.9) * amp;
+    if (id === "vanara") {
+      // fluttering saffron angavastram streamers
+      c.fillStyle = "#ff8f1f";
+      c.beginPath();
+      for (const d of SIDES) {
+        const f = d < 0 ? f1 : f2;
+        c.moveTo(d * 0.26, -1.0);
+        c.quadraticCurveTo(d * (0.6 + f), -0.86, d * (0.7 + f * 2), -0.46 + f);
+        c.lineTo(d * (0.58 + f * 2), -0.4 + f);
+        c.quadraticCurveTo(d * (0.48 + f), -0.74, d * 0.2, -0.88);
+        c.closePath();
+      }
+      c.fill();
+      return;
+    }
+    const bottom = id === "arjuna" ? -0.22 : -0.34;
+    c.fillStyle = id === "hanuman" ? "#ffa024" : id === "arjuna" ? "#0f6fb8" : "#3a1f7a";
+    c.beginPath();
+    c.moveTo(-0.28, -1.0);
+    c.quadraticCurveTo(-0.56 - f1, -0.7, -0.5 - f1 * 1.8, bottom);
+    c.lineTo(-0.25, bottom - 0.06 + f2);
+    c.lineTo(0, bottom + 0.02 - f1 * 0.5);
+    c.lineTo(0.25, bottom - 0.06 - f2);
+    c.lineTo(0.5 + f2 * 1.8, bottom);
+    c.quadraticCurveTo(0.56 + f2, -0.7, 0.28, -1.0);
+    c.closePath();
+    c.fill();
+    c.strokeStyle = id === "arjuna" ? "#7fe8ff" : "#ffd34d";
+    c.lineWidth = 0.025;
+    c.stroke();
+  }
+
+  /** Hanuman's expressive curling tail with fiery tip. */
+  private heroTail(t: number, k: number, fx: boolean): void {
+    const c = this.ctx;
+    const sw = Math.sin(t * 6) * 0.08;
+    c.strokeStyle = "#e0571a";
+    c.lineWidth = 0.085 * k;
+    c.beginPath();
+    c.moveTo(-0.14, -0.55);
+    c.bezierCurveTo(-0.72, -0.5 + sw, -0.86, -1.05 + sw, -0.62, -1.3 + sw);
+    c.quadraticCurveTo(-0.48, -1.44 + sw, -0.44, -1.3 + sw);
+    c.stroke();
+    if (fx) this.addGlow("#ff7a1a", -0.44, -1.3 + sw, 0.2, 0.9);
+    fillDisc(c, -0.44, -1.3 + sw, 0.05 * k, "#ffd34d");
+  }
+
+  private heroLegs(id: SkinId, tone: string, ph: number, run: number): void {
+    const c = this.ctx;
+    const legCol = id === "arjuna" ? "#1c2f4f" : tone;
+    for (const d of SIDES) {
+      const sp = Math.sin(ph + (d > 0 ? Math.PI : 0)) * run;
+      const lift = Math.max(0, sp);
+      const kx = d * 0.12 + sp * 0.05;
+      const ky = -0.28 - lift * 0.08;
+      const fx = d * 0.13 + sp * 0.12;
+      const fy = -0.03 - lift * 0.1;
+      strokeLimb(c, d * 0.11, -0.52, kx, ky, fx, fy, 0.12, legCol);
+      c.fillStyle = id === "arjuna" ? "#dfe8f2" : "#ffcf2e";
+      c.fillRect(fx - 0.06, fy - 0.08, 0.12, 0.035);
+      ell(c, fx + d * 0.02, fy + 0.01, 0.075, 0.035, id === "arjuna" ? "#6b4a2a" : "#5a2a10");
+    }
+  }
+
+  private heroWaist(id: SkinId, sw: number): void {
+    const c = this.ctx;
+    c.fillStyle = WAIST[id];
+    c.beginPath();
+    c.moveTo(-0.22, -0.66);
+    c.lineTo(0.22, -0.66);
+    c.lineTo(0.3 + sw * 0.03, -0.34);
+    c.quadraticCurveTo(0, -0.3, -0.3 + sw * 0.03, -0.34);
+    c.closePath();
+    c.fill();
+    c.beginPath();
+    if (id === "shiva") {
+      // tiger-skin stripes
+      c.strokeStyle = "#1a0e08";
+      c.lineWidth = 0.035;
+      for (let k = 0; k < 4; k++) {
+        const sx = -0.18 + k * 0.125;
+        c.moveTo(sx, -0.62);
+        c.quadraticCurveTo(sx + 0.05, -0.52, sx - 0.01, -0.4);
+      }
+    } else {
+      c.strokeStyle = id === "arjuna" ? "#ffd34d" : "#c2410c";
+      c.lineWidth = 0.03;
+      c.moveTo(-0.29, -0.36);
+      c.quadraticCurveTo(0, -0.32, 0.29, -0.36);
+      c.moveTo(0, -0.64);
+      c.lineTo(0.02, -0.33);
+    }
+    c.stroke();
+    c.fillStyle = "#ffcf2e";
+    c.fillRect(-0.23, -0.69, 0.46, 0.06);
+    fillDisc(c, 0, -0.66, 0.045, id === "shiva" ? "#9b6bff" : "#ff2d55");
+  }
+
+  private heroTorso(id: SkinId, tone: string, fx: boolean): void {
+    const c = this.ctx;
+    c.fillStyle = tone;
+    c.fillRect(-0.06, -1.13, 0.12, 0.12);
+    c.fillStyle = id === "hanuman" ? "#ff4a1a" : id === "arjuna" ? "#1fb8ff" : tone;
+    c.beginPath();
+    c.moveTo(-0.19, -0.66);
+    c.lineTo(-0.34, -0.98);
+    c.quadraticCurveTo(0, -1.1, 0.34, -0.98);
+    c.lineTo(0.19, -0.66);
+    c.closePath();
+    c.fill();
+    if (id === "arjuna") {
+      // electric-cyan royal chestplate with silver trim
+      c.fillStyle = "#0b7fc4";
+      c.beginPath();
+      c.moveTo(-0.2, -0.95);
+      c.lineTo(0.2, -0.95);
+      c.lineTo(0.14, -0.7);
+      c.lineTo(0, -0.66);
+      c.lineTo(-0.14, -0.7);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = "#dfe8f2";
+      c.lineWidth = 0.025;
+      c.stroke();
+      c.beginPath();
+      c.moveTo(-0.17, -0.84);
+      c.lineTo(0.17, -0.84);
+      c.stroke();
+      c.strokeStyle = "#ffd34d";
+      c.lineWidth = 0.035;
+      c.beginPath();
+      c.arc(0, -1.06, 0.15, 0.2 * Math.PI, 0.8 * Math.PI);
+      c.stroke();
+      if (fx) this.addGlow("#5ff2ff", 0, -0.88, 0.13, 0.9);
+      fillDisc(c, 0, -0.88, 0.04, "#ffffff");
+      c.fillStyle = "#dfe8f2";
+      for (const d of SIDES) {
+        c.beginPath();
+        c.ellipse(d * 0.3, -0.97, 0.1, 0.07, d * 0.4, Math.PI, TAU);
+        c.closePath();
+        c.fill();
+      }
+      return;
+    }
+    // musculature
+    c.strokeStyle = id === "hanuman" ? "rgba(130,20,0,0.6)" : "rgba(0,0,0,0.2)";
+    c.lineWidth = 0.022;
+    c.beginPath();
+    c.moveTo(-0.24, -0.92);
+    c.quadraticCurveTo(-0.12, -0.81, 0, -0.89);
+    c.quadraticCurveTo(0.12, -0.81, 0.24, -0.92);
+    c.moveTo(0, -0.87);
+    c.lineTo(0, -0.69);
+    c.moveTo(-0.08, -0.78);
+    c.lineTo(0.08, -0.78);
+    c.moveTo(-0.07, -0.72);
+    c.lineTo(0.07, -0.72);
+    c.stroke();
+    switch (id) {
+      case "vanara":
+        // saffron angavastram sash + gold hara
+        c.strokeStyle = "#ff8f1f";
+        c.lineWidth = 0.08;
+        c.beginPath();
+        c.moveTo(-0.28, -0.98);
+        c.lineTo(0.2, -0.67);
+        c.stroke();
+        c.strokeStyle = "#ffcf2e";
+        c.lineWidth = 0.03;
+        c.beginPath();
+        c.arc(0, -1.05, 0.16, 0.2 * Math.PI, 0.8 * Math.PI);
+        c.stroke();
+        fillDisc(c, 0, -0.89, 0.035, "#ff2d55");
+        break;
+      case "hanuman":
+        // blazing chest + white janeu + gold necklace
+        if (fx) this.addGlow("#ffcc33", 0, -0.86, 0.32, 0.35);
+        c.strokeStyle = "#ffffff";
+        c.lineWidth = 0.022;
+        c.beginPath();
+        c.moveTo(-0.27, -0.98);
+        c.quadraticCurveTo(-0.02, -0.8, 0.19, -0.67);
+        c.stroke();
+        c.strokeStyle = "#ffcf2e";
+        c.lineWidth = 0.035;
+        c.beginPath();
+        c.arc(0, -1.05, 0.16, 0.2 * Math.PI, 0.8 * Math.PI);
+        c.stroke();
+        break;
+      case "shiva": {
+        // serpent around the neck + rudraksha mala
+        c.strokeStyle = "#3fae6a";
+        c.lineWidth = 0.035;
+        c.beginPath();
+        c.arc(0, -1.07, 0.14, 0.15 * Math.PI, 0.85 * Math.PI);
+        c.stroke();
+        c.fillStyle = "#6b3a1a";
+        c.beginPath();
+        for (let i = 0; i <= 8; i++) {
+          const a = Math.PI * (0.18 + (i / 8) * 0.64);
+          const bx = Math.cos(a) * 0.21;
+          const bY = -1.05 + Math.sin(a) * 0.21;
+          c.moveTo(bx + 0.026, bY);
+          c.arc(bx, bY, 0.026, 0, TAU);
+        }
         c.fill();
         break;
       }
-      case "shiva": {
-        // trishula
-        const tx = x + s * 0.38;
+    }
+  }
+
+  private heroHead(skin: SkinDef, tone: string, hy: number, t: number, fx: boolean): void {
+    const c = this.ctx;
+    const id = skin.id;
+    const fl = Math.sin(t * 8) * 0.04;
+    // back hair / matted locks
+    if (id === "arjuna") ell(c, 0, hy + 0.1, 0.23, 0.27, "#1a1208");
+    else if (id === "shiva") {
+      c.fillStyle = "#1a0e2e";
+      c.beginPath();
+      c.moveTo(-0.2, hy - 0.08);
+      c.quadraticCurveTo(-0.34, hy + 0.2, -0.26 + fl, hy + 0.42);
+      c.lineTo(0.26 - fl, hy + 0.42);
+      c.quadraticCurveTo(0.34, hy + 0.2, 0.2, hy - 0.08);
+      c.closePath();
+      c.fill();
+    }
+    if (id === "vanara" || id === "hanuman") {
+      fillDisc(c, -0.19, hy + 0.01, 0.065, tone);
+      fillDisc(c, 0.19, hy + 0.01, 0.065, tone);
+    }
+    fillDisc(c, 0, hy, 0.19, tone);
+    if (id === "vanara" || id === "hanuman") ell(c, 0, hy + 0.085, 0.12, 0.08, id === "hanuman" ? "#f7c08a" : "#f8dcb0");
+    // eyes, brows, smile
+    c.fillStyle = "#1a0a05";
+    c.beginPath();
+    c.arc(-0.068, hy - 0.01, 0.026, 0, TAU);
+    c.moveTo(0.094, hy - 0.01);
+    c.arc(0.068, hy - 0.01, 0.026, 0, TAU);
+    c.fill();
+    c.strokeStyle = "#2a1408";
+    c.lineWidth = 0.018;
+    c.beginPath();
+    c.moveTo(-0.11, hy - 0.06);
+    c.lineTo(-0.035, hy - 0.045);
+    c.moveTo(0.11, hy - 0.06);
+    c.lineTo(0.035, hy - 0.045);
+    c.stroke();
+    c.strokeStyle = "#7a2a10";
+    c.lineWidth = 0.016;
+    c.beginPath();
+    c.arc(0, hy + 0.06, 0.05, 0.25 * Math.PI, 0.75 * Math.PI);
+    c.stroke();
+
+    switch (id) {
+      case "vanara": {
+        // glowing sun-tilak
+        if (fx) this.addGlow("#ff9a2a", 0, hy - 0.11, 0.1, 0.9);
+        fillDisc(c, 0, hy - 0.11, 0.026, "#ff3d1a");
+        // tall tiered golden mukut
+        c.fillStyle = "#ffcf2e";
         c.beginPath();
-        c.moveTo(tx, y - s * 0.4);
-        c.lineTo(tx, y - s * 1.55);
-        c.moveTo(tx - s * 0.13, y - s * 1.5);
-        c.quadraticCurveTo(tx - s * 0.13, y - s * 1.32, tx, y - s * 1.3);
-        c.quadraticCurveTo(tx + s * 0.13, y - s * 1.32, tx + s * 0.13, y - s * 1.5);
+        c.moveTo(-0.2, hy - 0.13);
+        c.lineTo(0.2, hy - 0.13);
+        c.lineTo(0.17, hy - 0.27);
+        c.lineTo(-0.17, hy - 0.27);
+        c.closePath();
+        c.moveTo(-0.145, hy - 0.27);
+        c.lineTo(0.145, hy - 0.27);
+        c.lineTo(0.11, hy - 0.41);
+        c.lineTo(-0.11, hy - 0.41);
+        c.closePath();
+        c.moveTo(-0.09, hy - 0.41);
+        c.lineTo(0.09, hy - 0.41);
+        c.lineTo(0, hy - 0.64);
+        c.closePath();
+        for (const d of SIDES) {
+          c.moveTo(d * 0.19, hy - 0.13);
+          c.lineTo(d * 0.3, hy - 0.25);
+          c.lineTo(d * 0.17, hy - 0.22);
+          c.closePath();
+        }
+        c.fill();
+        c.strokeStyle = "#b8741a";
+        c.lineWidth = 0.018;
         c.stroke();
+        fillDisc(c, 0, hy - 0.2, 0.035, "#ff2d55");
+        fillDisc(c, 0, hy - 0.34, 0.025, "#38e8ff");
+        if (fx) this.addGlow("#fff1a8", 0, hy - 0.64, 0.09, 0.9);
+        break;
+      }
+      case "hanuman": {
+        // white-U vermilion tilak
+        c.strokeStyle = "#ffffff";
+        c.lineWidth = 0.016;
+        c.beginPath();
+        c.moveTo(-0.04, hy - 0.15);
+        c.quadraticCurveTo(0, hy - 0.05, 0.04, hy - 0.15);
+        c.stroke();
+        c.strokeStyle = "#ff1a1a";
+        c.lineWidth = 0.02;
+        c.beginPath();
+        c.moveTo(0, hy - 0.15);
+        c.lineTo(0, hy - 0.09);
+        c.stroke();
+        // golden mukut
+        c.fillStyle = skin.accentColor;
+        c.beginPath();
+        c.moveTo(-0.21, hy - 0.11);
+        c.lineTo(-0.25, hy - 0.3);
+        c.lineTo(-0.13, hy - 0.25);
+        c.lineTo(-0.09, hy - 0.47);
+        c.lineTo(0, hy - 0.72);
+        c.lineTo(0.09, hy - 0.47);
+        c.lineTo(0.13, hy - 0.25);
+        c.lineTo(0.25, hy - 0.3);
+        c.lineTo(0.21, hy - 0.11);
+        c.closePath();
+        c.fill();
+        c.strokeStyle = "#b8741a";
+        c.lineWidth = 0.018;
+        c.stroke();
+        c.fillStyle = "#c2410c";
+        c.fillRect(-0.2, hy - 0.16, 0.4, 0.035);
+        fillDisc(c, 0, hy - 0.27, 0.04, "#ff2d1a");
+        fillDisc(c, 0, hy - 0.72, 0.03, "#ffffff");
+        break;
+      }
+      case "arjuna": {
+        c.strokeStyle = "#ff2d55";
+        c.lineWidth = 0.02;
+        c.beginPath();
+        c.moveTo(0, hy - 0.14);
+        c.lineTo(0, hy - 0.08);
+        c.stroke();
+        // white / cyan feather plume
+        c.fillStyle = "#ffffff";
+        c.beginPath();
+        c.moveTo(0.03, hy - 0.6);
+        c.quadraticCurveTo(0.3 + fl, hy - 0.76, 0.4 + fl * 1.6, hy - 1.02);
+        c.quadraticCurveTo(0.22 + fl, hy - 0.72, 0.07, hy - 0.52);
+        c.closePath();
+        c.fill();
+        c.strokeStyle = "#7fe8ff";
+        c.lineWidth = 0.02;
+        c.beginPath();
+        c.moveTo(0.05, hy - 0.57);
+        c.quadraticCurveTo(0.26 + fl, hy - 0.74, 0.4 + fl * 1.6, hy - 1.02);
+        c.stroke();
+        // tall silver-gold Kiriti
+        c.fillStyle = "#e6eef8";
+        c.beginPath();
+        c.moveTo(-0.2, hy - 0.11);
+        c.lineTo(-0.23, hy - 0.33);
+        c.quadraticCurveTo(-0.1, hy - 0.35, -0.075, hy - 0.5);
+        c.lineTo(0, hy - 0.7);
+        c.lineTo(0.075, hy - 0.5);
+        c.quadraticCurveTo(0.1, hy - 0.35, 0.23, hy - 0.33);
+        c.lineTo(0.2, hy - 0.11);
+        c.closePath();
+        c.fill();
+        c.strokeStyle = "#ffd34d";
+        c.lineWidth = 0.022;
+        c.stroke();
+        c.fillStyle = "#ffd34d";
+        c.fillRect(-0.2, hy - 0.17, 0.4, 0.05);
+        if (fx) this.addGlow("#5ff2ff", 0, hy - 0.3, 0.1, 0.9);
+        fillDisc(c, 0, hy - 0.3, 0.038, "#5ff2ff");
+        break;
+      }
+      case "shiva": {
+        // jata topknot
+        ell(c, 0, hy - 0.28, 0.16, 0.17, "#1a0e2e");
+        ell(c, 0, hy - 0.5, 0.1, 0.13, "#1a0e2e");
+        c.strokeStyle = "#3a2a5e";
+        c.lineWidth = 0.018;
+        c.beginPath();
+        c.moveTo(-0.08, hy - 0.18);
+        c.quadraticCurveTo(-0.12, hy - 0.35, -0.03, hy - 0.55);
+        c.moveTo(0.08, hy - 0.18);
+        c.quadraticCurveTo(0.12, hy - 0.35, 0.03, hy - 0.55);
+        c.stroke();
+        c.fillStyle = "#8a4a1a";
+        c.fillRect(-0.15, hy - 0.2, 0.3, 0.035);
+        // glowing white crescent moon
+        const mx = -0.13;
+        const my = hy - 0.42;
+        if (fx) this.addGlow("#e8f4ff", mx, my, 0.22, 0.9);
+        c.fillStyle = "#ffffff";
+        c.beginPath();
+        c.arc(mx, my, 0.1, Math.PI * 0.3, Math.PI * 1.3, false);
+        c.arc(mx + 0.04, my - 0.035, 0.085, Math.PI * 1.25, Math.PI * 0.35, true);
+        c.closePath();
+        c.fill();
+        // tripundra
+        c.strokeStyle = "#ffffff";
+        c.lineWidth = 0.014;
+        c.beginPath();
+        for (let k = 0; k < 3; k++) {
+          const yy = hy - 0.14 + k * 0.03;
+          c.moveTo(-0.11, yy);
+          c.lineTo(0.11, yy);
+        }
+        c.stroke();
+        // glowing third eye
+        if (fx) this.addGlow("#c77dff", 0, hy - 0.11, 0.12, 0.75 + Math.sin(t * 6) * 0.2);
+        c.fillStyle = "#ff4d8a";
+        c.beginPath();
+        c.ellipse(0, hy - 0.11, 0.016, 0.038, 0, 0, TAU);
+        c.fill();
+        fillDisc(c, 0, hy - 0.11, 0.008, "#ffffff");
         break;
       }
     }
-    c.globalAlpha = 1;
+  }
+
+  /** Bow in local frame: arrow axis +x, limbs along y, grip at origin. */
+  private heroBow(hx: number, hy: number, ang: number, k: number, gandiva: boolean, nocked: boolean, fx: boolean): void {
+    const c = this.ctx;
+    const H = 0.46 * k;
+    const tipX = -0.13 * k;
+    const pull = nocked ? -0.3 * k : tipX;
+    const gold = gandiva ? "#e6eef8" : "#ffcf2e";
+    c.save();
+    c.translate(hx, hy);
+    c.rotate(ang);
+    // bowstring (Gandiva's glows cyan)
+    c.beginPath();
+    c.moveTo(tipX, -H);
+    c.lineTo(pull, 0);
+    c.lineTo(tipX, H);
+    if (gandiva && fx) {
+      c.globalCompositeOperation = "lighter";
+      c.strokeStyle = "rgba(95,242,255,0.55)";
+      c.lineWidth = 0.07 * k;
+      c.stroke();
+      c.globalCompositeOperation = "source-over";
+    }
+    c.strokeStyle = gandiva ? "#bff6ff" : "#fff1c2";
+    c.lineWidth = 0.018 * k;
+    c.stroke();
+    // limbs (Gandiva double-curved)
+    c.beginPath();
+    c.moveTo(tipX, -H);
+    if (gandiva) {
+      c.bezierCurveTo(0.1 * k, -H * 0.9, -0.08 * k, -H * 0.3, 0, 0);
+      c.bezierCurveTo(-0.08 * k, H * 0.3, 0.1 * k, H * 0.9, tipX, H);
+    } else {
+      c.quadraticCurveTo(0.08 * k, -H * 0.55, 0, 0);
+      c.quadraticCurveTo(0.08 * k, H * 0.55, tipX, H);
+    }
+    c.strokeStyle = gold;
+    c.lineWidth = 0.06 * k;
+    c.stroke();
+    c.strokeStyle = gandiva ? "#1fb8ff" : "#b8741a";
+    c.lineWidth = 0.02 * k;
+    c.stroke();
+    // recurved tips
+    c.strokeStyle = gandiva ? "#ffd34d" : gold;
+    c.lineWidth = 0.035 * k;
+    c.beginPath();
+    c.moveTo(tipX, -H);
+    c.quadraticCurveTo(tipX - 0.06 * k, -H * 1.04, tipX - 0.05 * k, -H * 1.14);
+    c.moveTo(tipX, H);
+    c.quadraticCurveTo(tipX - 0.06 * k, H * 1.04, tipX - 0.05 * k, H * 1.14);
+    c.stroke();
+    if (gandiva) {
+      fillDisc(c, 0.03 * k, -H * 0.5, 0.025 * k, "#ffd34d");
+      fillDisc(c, 0.03 * k, H * 0.5, 0.025 * k, "#ffd34d");
+    }
+    fillDisc(c, 0, 0, 0.05 * k, gandiva ? "#1fb8ff" : "#a8660a");
+    if (nocked) {
+      c.strokeStyle = "#ffcf4a";
+      c.lineWidth = 0.022 * k;
+      c.beginPath();
+      c.moveTo(pull, 0);
+      c.lineTo(0.5 * k, 0);
+      c.stroke();
+      c.fillStyle = "#ffffff";
+      c.beginPath();
+      c.moveTo(0.63 * k, 0);
+      c.lineTo(0.48 * k, -0.045 * k);
+      c.lineTo(0.48 * k, 0.045 * k);
+      c.closePath();
+      c.fill();
+      c.fillStyle = gandiva ? "#7fe8ff" : "#ffe27a";
+      c.beginPath();
+      c.moveTo(pull + 0.1 * k, 0);
+      c.lineTo(pull - 0.02 * k, -0.05 * k);
+      c.lineTo(pull + 0.03 * k, 0);
+      c.lineTo(pull - 0.02 * k, 0.05 * k);
+      c.closePath();
+      c.fill();
+      if (fx) this.addGlow(gandiva ? "#5ff2ff" : "#ffd34d", 0.58 * k, 0, 0.16 * k, 0.9);
+    }
+    c.restore();
+  }
+
+  /** Hanuman's golden fluted Gada with lotus pommel (head along -y). */
+  private heroGada(hx: number, hy: number, ang: number, k: number): void {
+    const c = this.ctx;
+    c.save();
+    c.translate(hx, hy);
+    c.rotate(ang);
+    c.scale(k, k);
+    c.strokeStyle = "#a8660a";
+    c.lineWidth = 0.06;
+    c.beginPath();
+    c.moveTo(0, 0.2);
+    c.lineTo(0, -0.62);
+    c.stroke();
+    c.strokeStyle = "#ffcf2e";
+    c.lineWidth = 0.075;
+    c.beginPath();
+    c.moveTo(0, -0.18);
+    c.lineTo(0, -0.22);
+    c.moveTo(0, -0.42);
+    c.lineTo(0, -0.46);
+    c.stroke();
+    // lotus pommel
+    c.fillStyle = "#ffcc33";
+    for (const d of SIDES) {
+      c.beginPath();
+      c.ellipse(d * 0.045, 0.24, 0.04, 0.07, d * 0.6, 0, TAU);
+      c.fill();
+    }
+    fillDisc(c, 0, 0.29, 0.035, "#ffe27a");
+    // collar + fluted head
+    c.fillStyle = "#b8741a";
+    c.fillRect(-0.07, -0.67, 0.14, 0.05);
+    ell(c, 0, -0.82, 0.18, 0.2, "#ffcc33");
+    c.strokeStyle = "#b8741a";
+    c.lineWidth = 0.02;
+    c.beginPath();
+    c.moveTo(0, -1.01);
+    c.lineTo(0, -0.63);
+    c.moveTo(-0.08, -0.99);
+    c.quadraticCurveTo(-0.16, -0.82, -0.08, -0.64);
+    c.moveTo(0.08, -0.99);
+    c.quadraticCurveTo(0.16, -0.82, 0.08, -0.64);
+    c.moveTo(-0.17, -0.82);
+    c.lineTo(0.17, -0.82);
+    c.stroke();
+    c.fillStyle = "rgba(255,255,255,0.6)";
+    c.beginPath();
+    c.ellipse(-0.07, -0.9, 0.035, 0.06, 0.3, 0, TAU);
+    c.fill();
+    c.fillStyle = "#ffe27a";
+    c.beginPath();
+    c.moveTo(-0.04, -1.0);
+    c.lineTo(0, -1.12);
+    c.lineTo(0.04, -1.0);
+    c.closePath();
+    c.fill();
+    c.restore();
+  }
+
+  /** Shiva's golden Trishul with violet-white energy arcs. */
+  private heroTrishul(hx: number, hy: number, k: number, t: number, fx: boolean): void {
+    const c = this.ctx;
+    c.save();
+    c.translate(hx, hy);
+    c.rotate(-0.08);
+    c.scale(k, k);
+    c.strokeStyle = "#e8b730";
+    c.lineWidth = 0.045;
+    c.beginPath();
+    c.moveTo(0, 0.62);
+    c.lineTo(0, -0.95);
+    c.stroke();
+    c.strokeStyle = "#ffd34d";
+    c.beginPath();
+    c.moveTo(-0.2, -1.16);
+    c.quadraticCurveTo(-0.21, -0.92, 0, -0.9);
+    c.quadraticCurveTo(0.21, -0.92, 0.2, -1.16);
+    c.stroke();
+    c.fillStyle = "#ffe27a";
+    c.beginPath();
+    c.moveTo(-0.04, -0.92);
+    c.lineTo(0, -1.3);
+    c.lineTo(0.04, -0.92);
+    c.closePath();
+    for (const d of SIDES) {
+      c.moveTo(d * 0.165, -1.12);
+      c.lineTo(d * 0.215, -1.3);
+      c.lineTo(d * 0.24, -1.12);
+      c.closePath();
+    }
+    c.fill();
+    c.strokeStyle = "rgba(255,255,255,0.8)";
+    c.lineWidth = 0.012;
+    c.beginPath();
+    c.moveTo(0, -0.3);
+    c.lineTo(0, -0.9);
+    c.stroke();
+    fillDisc(c, 0, -0.86, 0.04, "#ff2d55");
+    if (fx) {
+      c.globalCompositeOperation = "lighter";
+      this.glowRaw("#b07dff", 0, -1.15, 0.42, 0.6 + Math.sin(t * 13) * 0.15);
+      c.strokeStyle = "#f4e8ff";
+      c.lineWidth = 0.018;
+      c.beginPath();
+      c.moveTo(-0.215, -1.3);
+      for (let j = 1; j <= 6; j++) c.lineTo(-0.215 + j * 0.0717, -1.3 - Math.random() * 0.09);
+      c.stroke();
+      c.strokeStyle = "#b07dff";
+      c.beginPath();
+      c.moveTo(0, -1.3);
+      for (let j = 1; j <= 3; j++) c.lineTo((Math.random() - 0.5) * 0.16, -1.3 - j * 0.07);
+      c.stroke();
+      c.globalCompositeOperation = "source-over";
+    }
+    c.restore();
+  }
+
+  /** The currently active astra, held in the Commander's raised right hand. */
+  private heroAstra(w: WeaponId, skin: SkinDef, hx: number, hy: number, t: number, fx: boolean): void {
+    const c = this.ctx;
+    switch (w) {
+      case "bow":
+        this.heroBow(hx, hy, -Math.PI / 2 + 0.35, 1, skin.id === "arjuna", true, fx);
+        break;
+      case "agneyastra": {
+        c.save();
+        c.translate(hx, hy - 0.22);
+        if (fx) this.addGlow("#ff6a1a", 0, 0, 0.5, 0.75);
+        c.rotate(Math.PI / 2);
+        c.globalCompositeOperation = "lighter";
+        flameTongues(c, 0.1, t, 1.3);
+        c.globalCompositeOperation = "source-over";
+        fillDisc(c, 0, 0, 0.1, "#ff5a14");
+        c.globalCompositeOperation = "lighter";
+        fillDisc(c, 0, 0, 0.07, "#ffc23a");
+        fillDisc(c, 0, 0, 0.04, "#ffffff");
+        c.restore();
+        break;
+      }
+      case "chakra": {
+        // spinning on the raised index finger
+        c.strokeStyle = toneOf(skin);
+        c.lineWidth = 0.04;
+        c.beginPath();
+        c.moveTo(hx, hy);
+        c.lineTo(hx + 0.01, hy - 0.12);
+        c.stroke();
+        c.save();
+        c.translate(hx + 0.01, hy - 0.27);
+        if (fx) {
+          c.globalCompositeOperation = "lighter";
+          this.glowRaw("#ffd34d", 0, 0, 0.42, 0.7);
+          c.strokeStyle = "rgba(255,214,90,0.6)";
+          c.lineWidth = 0.035;
+          const a0 = t * 16;
+          c.beginPath();
+          c.arc(0, 0, 0.19, a0, a0 + 1.8);
+          c.stroke();
+          c.globalCompositeOperation = "source-over";
+        }
+        c.scale(1, 0.82);
+        c.rotate(t * 16);
+        chakraShape(c, 0.11, 0);
+        c.restore();
+        break;
+      }
+      case "vajra": {
+        c.save();
+        c.translate(hx, hy - 0.04);
+        c.rotate(-Math.PI / 2 + 0.3);
+        if (fx) this.addGlow("#5fe3ff", 0, 0, 0.45, 0.75);
+        vajraShape(c, 0.26, 0.055, 0);
+        if (fx) {
+          c.globalCompositeOperation = "lighter";
+          c.strokeStyle = "#e8fdff";
+          lightningArcs(c, 0.26, 0.3, 2, 0.02);
+          c.globalCompositeOperation = "source-over";
+        }
+        c.restore();
+        break;
+      }
+      case "brahmastra": {
+        c.save();
+        c.translate(hx, hy);
+        c.rotate(-Math.PI / 2 + 0.4);
+        if (fx) {
+          this.addGlow("#ff5cf0", 0.3, 0, 0.5, 0.6);
+          this.addGlow("#fff2a8", 0.48, 0, 0.25, 0.9);
+        }
+        lanceShape(c, 0.55, 0.07, 0);
+        if (fx) {
+          c.globalCompositeOperation = "lighter";
+          lanceRing(c, 0.55, 0.07, t * 6, 0);
+          c.globalCompositeOperation = "source-over";
+        }
+        c.restore();
+        break;
+      }
+    }
   }
 
   private drawSenaBadge(e: AstraRushEngine): void {
@@ -1458,6 +3253,234 @@ function strokedText(c: CanvasRenderingContext2D, text: string, x: number, y: nu
   c.strokeText(text, x, y);
   c.fillStyle = fill;
   c.fillText(text, x, y);
+}
+
+function fillDisc(c: CanvasRenderingContext2D, x: number, y: number, r: number, col: string): void {
+  c.fillStyle = col;
+  c.beginPath();
+  c.arc(x, y, r, 0, TAU);
+  c.fill();
+}
+
+function ell(c: CanvasRenderingContext2D, x: number, y: number, rx: number, ry: number, col: string): void {
+  c.fillStyle = col;
+  c.beginPath();
+  c.ellipse(x, y, rx, ry, 0, 0, TAU);
+  c.fill();
+}
+
+/** Thick two-segment limb (a → b → c) with the caller's round caps/joins. */
+function strokeLimb(
+  c: CanvasRenderingContext2D,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  w: number,
+  col: string,
+): void {
+  c.strokeStyle = col;
+  c.lineWidth = w;
+  c.beginPath();
+  c.moveTo(ax, ay);
+  c.lineTo(bx, by);
+  c.lineTo(cx, cy);
+  c.stroke();
+}
+
+// ── Astra shapes (local frame: +x = direction of travel). `m` = min line width (px space). ──
+
+function arrowShape(c: CanvasRenderingContext2D, L: number, W: number): void {
+  c.strokeStyle = "#d9a531";
+  c.lineWidth = Math.max(1, W * 0.5);
+  c.beginPath();
+  c.moveTo(-L * 0.92, 0);
+  c.lineTo(L * 0.58, 0);
+  c.stroke();
+  // metallic arrowhead: lit upper facet, shaded lower facet
+  c.fillStyle = "#ffffff";
+  c.beginPath();
+  c.moveTo(L, 0);
+  c.lineTo(L * 0.5, -W);
+  c.lineTo(L * 0.6, 0);
+  c.closePath();
+  c.fill();
+  c.fillStyle = "#9eabc2";
+  c.beginPath();
+  c.moveTo(L, 0);
+  c.lineTo(L * 0.6, 0);
+  c.lineTo(L * 0.5, W);
+  c.closePath();
+  c.fill();
+}
+
+function fletching(c: CanvasRenderingContext2D, L: number, W: number): void {
+  c.fillStyle = "#ffe27a";
+  c.beginPath();
+  c.moveTo(-L * 0.6, 0);
+  c.lineTo(-L * 1.02, -W * 1.25);
+  c.lineTo(-L * 0.88, 0);
+  c.lineTo(-L * 1.02, W * 1.25);
+  c.closePath();
+  c.fill();
+}
+
+function flameTongues(c: CanvasRenderingContext2D, R: number, t: number, seed: number): void {
+  for (let k = 0; k < 3; k++) {
+    const off = (k - 1) * R * 0.5;
+    const len = R * (2.4 + (k === 1 ? 1.1 : 0) + Math.sin(t * 31 + seed * 3 + k * 2.1) * 0.55);
+    const wob = Math.sin(t * 23 + seed + k) * R * 0.35;
+    c.fillStyle = k === 1 ? "rgba(255,150,40,0.9)" : "rgba(255,70,20,0.8)";
+    c.beginPath();
+    c.moveTo(R * 0.3, off - R * 0.6);
+    c.quadraticCurveTo(-len * 0.45, off - R * 0.55, -len, off * 1.4 + wob);
+    c.quadraticCurveTo(-len * 0.45, off + R * 0.55, R * 0.3, off + R * 0.6);
+    c.closePath();
+    c.fill();
+  }
+}
+
+/** 12-tooth serrated Sudarshana Chakra centred at the origin. */
+function chakraShape(c: CanvasRenderingContext2D, r: number, m: number): void {
+  const n = 12;
+  const st = TAU / n;
+  c.fillStyle = "#ffd34d";
+  c.beginPath();
+  for (let i = 0; i < n; i++) {
+    const a = i * st;
+    c.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    c.lineTo(Math.cos(a + st * 0.72) * r * 1.42, Math.sin(a + st * 0.72) * r * 1.42);
+    c.lineTo(Math.cos(a + st * 0.86) * r, Math.sin(a + st * 0.86) * r);
+  }
+  c.closePath();
+  c.fill();
+  c.strokeStyle = "#a8660a";
+  c.lineWidth = Math.max(m, r * 0.07);
+  c.stroke();
+  fillDisc(c, 0, 0, r * 0.84, "#ffb21e");
+  c.strokeStyle = "#fff1a8";
+  c.lineWidth = Math.max(m, r * 0.1);
+  c.beginPath();
+  c.arc(0, 0, r * 0.66, 0, TAU);
+  c.stroke();
+  c.strokeStyle = "#b8740f";
+  c.lineWidth = Math.max(m * 0.8, r * 0.07);
+  c.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU + st / 2;
+    c.moveTo(Math.cos(a) * r * 0.3, Math.sin(a) * r * 0.3);
+    c.lineTo(Math.cos(a) * r * 0.6, Math.sin(a) * r * 0.6);
+  }
+  c.stroke();
+  // ruby lotus hub with white-hot centre
+  c.fillStyle = "#ff2d55";
+  c.beginPath();
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * TAU;
+    const rr = i % 2 ? r * 0.2 : r * 0.34;
+    c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  c.closePath();
+  c.fill();
+  fillDisc(c, 0, 0, r * 0.13, "#ffffff");
+}
+
+/** Indra's double-ended diamond Vajra centred on its golden grip. */
+function vajraShape(c: CanvasRenderingContext2D, L: number, W: number, m: number): void {
+  c.fillStyle = "#e8fbff";
+  c.strokeStyle = "#3fb8e0";
+  c.lineWidth = Math.max(m, W * 0.18);
+  c.beginPath();
+  for (const d of SIDES) {
+    c.moveTo(d * L * 0.2, 0);
+    c.lineTo(d * L * 0.56, -W);
+    c.lineTo(d * L, 0);
+    c.lineTo(d * L * 0.56, W);
+    c.closePath();
+  }
+  c.fill();
+  c.stroke();
+  c.strokeStyle = "#bff6ff";
+  c.lineWidth = Math.max(m, W * 0.42);
+  c.beginPath();
+  for (const d of SIDES) {
+    c.moveTo(d * L * 0.22, -W * 0.55);
+    c.quadraticCurveTo(d * L * 0.52, -W * 2.5, d * L * 0.9, -W * 0.3);
+    c.moveTo(d * L * 0.22, W * 0.55);
+    c.quadraticCurveTo(d * L * 0.52, W * 2.5, d * L * 0.9, W * 0.3);
+  }
+  c.stroke();
+  ell(c, 0, 0, L * 0.2, W * 0.95, "#ffd34d");
+  c.strokeStyle = "#a8660a";
+  c.lineWidth = Math.max(m * 0.8, W * 0.2);
+  c.beginPath();
+  c.moveTo(-L * 0.08, -W * 0.85);
+  c.lineTo(-L * 0.08, W * 0.85);
+  c.moveTo(L * 0.08, -W * 0.85);
+  c.lineTo(L * 0.08, W * 0.85);
+  c.stroke();
+}
+
+/** Jagged electric arcs leaping off both Vajra tips (caller sets strokeStyle). */
+function lightningArcs(c: CanvasRenderingContext2D, L: number, R: number, n: number, lw: number): void {
+  c.lineWidth = lw;
+  c.beginPath();
+  for (let k = 0; k < n; k++) {
+    const d = k % 2 === 0 ? 1 : -1;
+    let px = d * L * 0.9;
+    let py = 0;
+    c.moveTo(px, py);
+    const a = (Math.random() - 0.5) * 2.4 + (d > 0 ? 0 : Math.PI);
+    for (let j = 0; j < 4; j++) {
+      px += Math.cos(a) * R * 0.28 + (Math.random() - 0.5) * R * 0.3;
+      py += Math.sin(a) * R * 0.28 + (Math.random() - 0.5) * R * 0.3;
+      c.lineTo(px, py);
+    }
+  }
+  c.stroke();
+}
+
+/** Brahmastra: golden shaft with a white-gold cosmic lotus spearhead. */
+function lanceShape(c: CanvasRenderingContext2D, L: number, W: number, m: number): void {
+  c.strokeStyle = "#ffd34d";
+  c.lineWidth = Math.max(m, W * 0.45);
+  c.beginPath();
+  c.moveTo(-L * 0.62, 0);
+  c.lineTo(L * 0.46, 0);
+  c.stroke();
+  fillDisc(c, -L * 0.64, 0, W * 0.45, "#ffcf2e");
+  c.fillStyle = "#ffbf2e";
+  c.beginPath();
+  for (const d of SIDES) {
+    c.moveTo(L * 0.4, 0);
+    c.quadraticCurveTo(L * 0.44, d * W * 1.9, L * 0.72, d * W * 1.45);
+    c.quadraticCurveTo(L * 0.56, d * W * 0.55, L * 0.4, 0);
+  }
+  c.fill();
+  c.fillStyle = "#fffbe6";
+  c.beginPath();
+  c.moveTo(L * 0.38, 0);
+  c.quadraticCurveTo(L * 0.62, -W * 1.25, L * 1.06, 0);
+  c.quadraticCurveTo(L * 0.62, W * 1.25, L * 0.38, 0);
+  c.fill();
+  c.strokeStyle = "#ff9a1a";
+  c.lineWidth = Math.max(m * 0.6, W * 0.15);
+  c.beginPath();
+  c.moveTo(L * 0.45, 0);
+  c.lineTo(L * 0.95, 0);
+  c.stroke();
+}
+
+/** Orbiting halo ring + satellite spark around the lance tip (use with "lighter"). */
+function lanceRing(c: CanvasRenderingContext2D, L: number, W: number, spin: number, m: number): void {
+  c.strokeStyle = "rgba(255,240,170,0.9)";
+  c.lineWidth = Math.max(m, W * 0.22);
+  c.beginPath();
+  c.ellipse(L * 0.58, 0, W * 0.6, W * 2.3, 0, 0, TAU);
+  c.stroke();
+  fillDisc(c, L * 0.58 + Math.cos(spin) * W * 0.6, Math.sin(spin) * W * 2.3, W * 0.4, "#ffffff");
 }
 
 /** "#rrggbb" + alpha → rgba() */
