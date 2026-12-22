@@ -16,6 +16,7 @@ import {
   applyProductEntitlement,
   isProductOwned,
   loadMeta,
+  rotateMissions,
   saveMeta,
   selectSkin,
   tryPurchaseSkin,
@@ -111,6 +112,8 @@ async function startRun(doubleSena: boolean): Promise<void> {
     if (!ok) return;
   }
   bankedThisRun = 0;
+  // completed Quick Missions rotate out for fresh ones at the start of every run
+  rotateMissions(meta);
   engine.setMeta(meta);
   engine.startRun(doubleSena);
   lastPhase = engine.phase;
@@ -345,6 +348,7 @@ function onVictory(): void {
   saveMeta(meta);
   runEndPending = true;
   ui.showVictory(cleared, bossName, victoryBase);
+  ui.showRunMissions(meta, engine.completedMissions);
   prepareScoreCard(shareStats(true));
 }
 
@@ -353,6 +357,7 @@ function onDefeat(): void {
   bankRunCoins();
   runEndPending = true;
   ui.showDefeat(engine.stage, engine.progress, !engine.reviveUsed, engine.getActiveBossStatus());
+  ui.showRunMissions(meta, engine.completedMissions);
   prepareScoreCard(shareStats(false));
 }
 

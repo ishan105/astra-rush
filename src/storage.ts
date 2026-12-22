@@ -1,9 +1,13 @@
 import {
   getShopProduct,
   getSkin,
+  isMissionKind,
   isProductId,
   isSkinId,
+  MISSION_KINDS,
   type MetaProgress,
+  type Mission,
+  type MissionKind,
   type ProductId,
   type SkinId,
   type UpgradeKind,
@@ -27,7 +31,95 @@ export function defaultMeta(): MetaProgress {
     noAds: false,
     ownedProducts: [],
     bonusStartSena: 0,
+    missions: [],
+    missionSeq: 0,
+    missionsDone: 0,
   };
+}
+
+// ── Quick Missions ──────────────────────────────────────────
+
+export const ACTIVE_MISSIONS = 3;
+/** first-ever missions: quick, guaranteed early wins */
+const STARTER_MISSIONS: readonly MissionKind[] = ["flipGates", "kills", "barrels"];
+
+function missionSpec(meta: MetaProgress, kind: MissionKind): { target: number; reward: number } {
+  const s = Math.max(1, meta.stage);
+  const d = meta.missionsDone;
+  const bump = Math.min(4, Math.floor(d / 4));
+  switch (kind) {
+    case "flipGates":
+      return { target: 2 + Math.floor(s / 3) + bump, reward: 60 };
+    case "peakSena":
+      return { target: Math.min(400, 15 + (s - 1) * 6 + bump * 3), reward: 50 };
+    case "kills":
+      return { target: Math.min(500, 30 + (s - 1) * 8 + bump * 10), reward: 45 };
+    case "barrels":
+      return { target: 3 + Math.floor(s / 3) + Math.floor(bump / 2), reward: 50 };
+    case "fever":
+      return { target: d >= 8 ? 2 : 1, reward: 90 };
+    case "clearStage":
+      return { target: s, reward: 120 };
+    case "combo":
+      return { target: Math.min(40, 8 + s * 2), reward: 70 };
+  }
+}
+
+function makeMission(meta: MetaProgress, kind: MissionKind): Mission {
+  const spec = missionSpec(meta, kind);
+  meta.missionSeq++;
+  // gentle reward growth, kept inside the +40…+120 band
+  const reward = Math.max(40, Math.min(120, spec.reward + Math.min(20, (meta.stage - 1) * 2)));
+  return { id: meta.missionSeq, kind, target: Math.max(1, spec.target), progress: 0, reward, done: false };
+}
+
+/** Fills up to 3 active missions with distinct kinds (never mutates existing ones). */
+export function ensureMissions(meta: MetaProgress): boolean {
+  let changed = false;
+  const fresh = meta.missionSeq === 0 && meta.missions.length === 0;
+  while (meta.missions.length < ACTIVE_MISSIONS) {
+    const used = new Set(meta.missions.map((m) => m.kind));
+    let kind: MissionKind | undefined;
+    if (fresh) kind = STARTER_MISSIONS.find((k) => !used.has(k));
+    if (!kind) {
+      const pool = MISSION_KINDS.filter((k) => !used.has(k) && !(k === "fever" && meta.stage < 2 && meta.missionsDone < 3));
+      kind = pool[Math.floor(Math.random() * pool.length)];
+    }
+    if (!kind) break;
+    meta.missions.push(makeMission(meta, kind));
+    changed = true;
+  }
+  return changed;
+}
+
+/** Called at the start of every run: completed missions rotate out for fresh ones. */
+export function rotateMissions(meta: MetaProgress): void {
+  const before = meta.missions.length;
+  meta.missions = meta.missions.filter((m) => !m.done);
+  const changed = ensureMissions(meta) || meta.missions.length !== before;
+  if (changed) saveMeta(meta);
+}
+
+function parseMissions(v: unknown): Mission[] {
+  const out: Mission[] = [];
+  if (!Array.isArray(v)) return out;
+  for (const item of v) {
+    if (out.length >= ACTIVE_MISSIONS) break;
+    if (typeof item !== "object" || item === null) continue;
+    const o = item as Record<string, unknown>;
+    const kind = o["kind"];
+    if (!isMissionKind(kind) || out.some((m) => m.kind === kind)) continue;
+    const target = num(o["target"], 1, 1, 1e6);
+    out.push({
+      id: num(o["id"], 0, 0, 1e9),
+      kind,
+      target,
+      progress: num(o["progress"], 0, 0, 1e6),
+      reward: num(o["reward"], 50, 0, 1000),
+      done: o["done"] === true,
+    });
+  }
+  return out;
 }
 
 /** Only non-consumables are ever persisted as "owned". */
@@ -57,6 +149,13 @@ function num(v: unknown, fallback: number, min: number, max: number): number {
 }
 
 export function loadMeta(): MetaProgress {
+  const meta = loadMetaRaw();
+  // backward-compatible: old saves (no missions) get a fresh set
+  if (ensureMissions(meta)) saveMeta(meta);
+  return meta;
+}
+
+function loadMetaRaw(): MetaProgress {
   const d = defaultMeta();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -84,6 +183,9 @@ export function loadMeta(): MetaProgress {
       fireRateLvl: num(o["fireRateLvl"], 0, 0, MAX_UPGRADE_LVL),
       damageLvl: num(o["damageLvl"], 0, 0, MAX_UPGRADE_LVL),
       muted: o["muted"] === true,
+      missions: parseMissions(o["missions"]),
+      missionSeq: num(o["missionSeq"], 0, 0, 1e9),
+      missionsDone: num(o["missionsDone"], 0, 0, 1e9),
     };
   } catch {
     return d;

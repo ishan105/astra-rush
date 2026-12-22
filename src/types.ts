@@ -282,6 +282,77 @@ export interface MetaProgress {
   ownedProducts: ProductId[];
   /** permanent starting-Sena bonus from IAPs (+2 from Starter Pack) */
   bonusStartSena: number;
+  /** 3 rotating Quick Missions (completed ones rotate out on the next run) */
+  missions: Mission[];
+  /** monotonically increasing mission id source */
+  missionSeq: number;
+  /** lifetime completed missions (drives target scaling) */
+  missionsDone: number;
+}
+
+// ── Quick Missions ──────────────────────────────────────────
+
+export type MissionKind = "flipGates" | "peakSena" | "kills" | "barrels" | "fever" | "clearStage" | "combo";
+
+export interface Mission {
+  id: number;
+  kind: MissionKind;
+  target: number;
+  progress: number;
+  reward: number;
+  done: boolean;
+}
+
+export const MISSION_KINDS: readonly MissionKind[] = ["flipGates", "peakSena", "kills", "barrels", "fever", "clearStage", "combo"];
+
+export function isMissionKind(v: unknown): v is MissionKind {
+  return typeof v === "string" && (MISSION_KINDS as readonly string[]).includes(v);
+}
+
+/** cumulative missions add up across runs; "best" missions track the best single-run value */
+export const MISSION_CUMULATIVE: Record<MissionKind, boolean> = {
+  flipGates: true,
+  peakSena: false,
+  kills: true,
+  barrels: true,
+  fever: true,
+  clearStage: false,
+  combo: false,
+};
+
+export const MISSION_ICONS: Record<MissionKind, string> = {
+  flipGates: "🔄",
+  peakSena: "⚔",
+  kills: "👹",
+  barrels: "🛢",
+  fever: "🔥",
+  clearStage: "🏆",
+  combo: "💥",
+};
+
+export function describeMission(m: Mission): string {
+  switch (m.kind) {
+    case "flipGates":
+      return `Flip ${m.target} red gate${m.target === 1 ? "" : "s"} green`;
+    case "peakSena":
+      return `Reach ${m.target} Sena in a run`;
+    case "kills":
+      return `Defeat ${m.target} Asuras`;
+    case "barrels":
+      return `Smash ${m.target} Astra barrels`;
+    case "fever":
+      return m.target === 1 ? "Trigger Combo Fever" : `Trigger Combo Fever ×${m.target}`;
+    case "clearStage":
+      return `Clear Stage ${m.target}`;
+    case "combo":
+      return `Hit a ×${m.target} combo`;
+  }
+}
+
+export function missionProgressText(m: Mission): string {
+  if (m.done) return "✓";
+  if (m.kind === "clearStage") return "0/1";
+  return `${Math.min(m.progress, m.target)}/${m.target}`;
 }
 
 export interface WeaponLabel {

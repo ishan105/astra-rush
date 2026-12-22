@@ -78,6 +78,171 @@ const BOSS_PALS: Record<string, AsuraPal> = {
   Dashanana: { ...ASURA_PAL, skin: "#c0163f", dark: "#4a0414", iron: "#e0a828", trim: "#ffd34d" },
 };
 
+// ── Stage biomes (one per boss, cycling every 5 stages) ─────
+
+interface Biome {
+  name: string;
+  /** 5 stops: zenith → horizon */
+  sky: readonly [string, string, string, string, string];
+  /** 4 stops: horizon → foreground */
+  sea: readonly [string, string, string, string];
+  /** 3 stops: far → near */
+  deck: readonly [string, string, string];
+  starAlpha: number;
+  sunGlow: string;
+  sunRays: string;
+  sunPetals: string;
+  sunDisk: readonly [string, string, string];
+  /** dark moon disk over the sun (Indrajit eclipse) */
+  eclipse: boolean;
+  skyline: string;
+  /** "r,g,b" of the sea reflection column */
+  refl: string;
+  shimmer: string;
+  /** "r,g,b" of the dharma-path glow */
+  path: string;
+  wall: string;
+  rail: string;
+  railShade: string;
+  pillar: string;
+  torch: string;
+  torchCore: string;
+  /** random lightning strobes (Lanka storm) */
+  storm: boolean;
+}
+
+const BIOMES: readonly Biome[] = [
+  {
+    name: "Golden Ram Setu Sunrise",
+    sky: ["#140a38", "#3a1a6a", "#b0487a", "#ff8a3a", "#ffd27a"],
+    sea: ["#ffb060", "#8a3a6a", "#203a7a", "#08183e"],
+    deck: ["#5a3a3a", "#b07c42", "#f0c070"],
+    starAlpha: 0.7,
+    sunGlow: "#ffa62a",
+    sunRays: "rgba(255,224,130,0.18)",
+    sunPetals: "rgba(255,236,160,0.6)",
+    sunDisk: ["#fffcec", "#ffe58a", "#ff9a1a"],
+    eclipse: false,
+    skyline: "rgba(44,14,54,0.85)",
+    refl: "255,200,100",
+    shimmer: "rgba(170,205,255,0.5)",
+    path: "255,205,90",
+    wall: "#3a2216",
+    rail: "#ffcf5a",
+    railShade: "#b57a1f",
+    pillar: "#6b3f1e",
+    torch: "#ff8a1a",
+    torchCore: "#ffe27a",
+    storm: false,
+  },
+  {
+    name: "Crimson Mahisha Volcano Dusk",
+    sky: ["#0e0208", "#34060f", "#7a0e1c", "#e0301a", "#ff8a2a"],
+    sea: ["#ff6a2a", "#7a1410", "#2e0a10", "#0c0306"],
+    deck: ["#2e1a1a", "#6a3426", "#b0603a"],
+    starAlpha: 0.35,
+    sunGlow: "#ff3a1a",
+    sunRays: "rgba(255,120,60,0.16)",
+    sunPetals: "rgba(255,150,90,0.5)",
+    sunDisk: ["#fff0d0", "#ff8a3a", "#c8200a"],
+    eclipse: false,
+    skyline: "rgba(22,2,6,0.92)",
+    refl: "255,90,40",
+    shimmer: "rgba(255,140,80,0.45)",
+    path: "255,110,50",
+    wall: "#1e0c08",
+    rail: "#ff8a3a",
+    railShade: "#8a2a10",
+    pillar: "#3a1a12",
+    torch: "#ff4a12",
+    torchCore: "#ffb36b",
+    storm: false,
+  },
+  {
+    name: "Emerald Ashoka Forest Night",
+    sky: ["#020810", "#05222a", "#0a3e36", "#1e7a52", "#7ae6a0"],
+    sea: ["#58d89a", "#0e4a48", "#06283a", "#020a14"],
+    deck: ["#26342a", "#566a3c", "#a6ac6c"],
+    starAlpha: 1,
+    sunGlow: "#3dffa8",
+    sunRays: "rgba(160,255,200,0.12)",
+    sunPetals: "rgba(190,255,215,0.5)",
+    sunDisk: ["#f4fff6", "#b6ffd2", "#3ac88a"],
+    eclipse: false,
+    skyline: "rgba(0,22,14,0.92)",
+    refl: "120,255,190",
+    shimmer: "rgba(150,255,210,0.4)",
+    path: "120,255,170",
+    wall: "#14201a",
+    rail: "#9affc8",
+    railShade: "#2a7a52",
+    pillar: "#2a3a24",
+    torch: "#2dff9a",
+    torchCore: "#d6ffe6",
+    storm: false,
+  },
+  {
+    name: "Violet Indrajit Eclipse",
+    sky: ["#04010e", "#170636", "#40168a", "#8a34f0", "#ff82f0"],
+    sea: ["#c070ff", "#3a1a6e", "#140a3a", "#04020f"],
+    deck: ["#2a2240", "#544478", "#9a88c4"],
+    starAlpha: 1,
+    sunGlow: "#b06aff",
+    sunRays: "rgba(210,150,255,0.16)",
+    sunPetals: "rgba(230,190,255,0.55)",
+    sunDisk: ["#ffffff", "#f0c8ff", "#a04aff"],
+    eclipse: true,
+    skyline: "rgba(14,4,32,0.92)",
+    refl: "200,120,255",
+    shimmer: "rgba(200,160,255,0.45)",
+    path: "200,130,255",
+    wall: "#140c24",
+    rail: "#e0b0ff",
+    railShade: "#5a2a9a",
+    pillar: "#2a1a44",
+    torch: "#c050ff",
+    torchCore: "#f4d8ff",
+    storm: false,
+  },
+  {
+    name: "Blazing Golden Lanka Storm",
+    sky: ["#120a02", "#3a2206", "#8a5410", "#f0a020", "#fff0a0"],
+    sea: ["#ffd060", "#7a5010", "#2e2210", "#0e0802"],
+    deck: ["#5a3e16", "#c08a2c", "#ffd780"],
+    starAlpha: 0.25,
+    sunGlow: "#ffcc33",
+    sunRays: "rgba(255,230,120,0.22)",
+    sunPetals: "rgba(255,240,170,0.65)",
+    sunDisk: ["#ffffff", "#fff08a", "#ffb020"],
+    eclipse: false,
+    skyline: "rgba(40,22,4,0.92)",
+    refl: "255,215,90",
+    shimmer: "rgba(255,230,150,0.45)",
+    path: "255,225,100",
+    wall: "#2e1c08",
+    rail: "#ffe066",
+    railShade: "#a8741a",
+    pillar: "#5a3a10",
+    torch: "#ffb020",
+    torchCore: "#fff6c0",
+    storm: true,
+  },
+];
+
+function biomeFor(stage: number): Biome {
+  const b = BIOMES[(Math.max(1, Math.floor(stage)) - 1) % BIOMES.length] ?? BIOMES[0];
+  if (!b) throw new Error("BIOMES is empty");
+  return b;
+}
+
+/** easeOutBack: 0 → 1 with a small overshoot */
+function easeOutBack(p: number): number {
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  const q = p - 1;
+  return 1 + c3 * q * q * q + c1 * q * q;
+}
+
 const SIDES: readonly number[] = [-1, 1];
 const PRISM: readonly string[] = ["rgba(255,92,240,0.55)", "rgba(255,226,110,0.6)", "rgba(95,230,255,0.5)"];
 const SHIVA_TONE = "#7CC8FF";
@@ -113,6 +278,12 @@ export class Renderer {
   private skyline: number[] = [];
   private sprites = new Map<string, HTMLCanvasElement>();
   private formations = new Map<number, Slot[]>();
+  private biome: Biome = biomeFor(1);
+  private biomeStage = -1;
+  /** Lanka-storm lightning strobe (1 → 0) and countdown to the next strike */
+  private lightning = 0;
+  private nextStrike = 2.5;
+  private lastT = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -151,24 +322,36 @@ export class Renderer {
 
   private buildGradients(): void {
     const c = this.ctx;
+    const b = this.biome;
     const sky = c.createLinearGradient(0, 0, 0, this.horizonY);
-    sky.addColorStop(0, "#0b0628");
-    sky.addColorStop(0.35, "#2a0f55");
-    sky.addColorStop(0.68, "#8a1f6a");
-    sky.addColorStop(0.88, "#ff5e3a");
-    sky.addColorStop(1, "#ffb347");
+    sky.addColorStop(0, b.sky[0]);
+    sky.addColorStop(0.35, b.sky[1]);
+    sky.addColorStop(0.68, b.sky[2]);
+    sky.addColorStop(0.88, b.sky[3]);
+    sky.addColorStop(1, b.sky[4]);
     this.skyGrad = sky;
     const sea = c.createLinearGradient(0, this.horizonY, 0, this.h);
-    sea.addColorStop(0, "#ff9a4a");
-    sea.addColorStop(0.06, "#7a2a6a");
-    sea.addColorStop(0.3, "#1c2a6e");
-    sea.addColorStop(1, "#06143a");
+    sea.addColorStop(0, b.sea[0]);
+    sea.addColorStop(0.06, b.sea[1]);
+    sea.addColorStop(0.3, b.sea[2]);
+    sea.addColorStop(1, b.sea[3]);
     this.seaGrad = sea;
     const deck = c.createLinearGradient(0, this.horizonY, 0, this.h);
-    deck.addColorStop(0, "#5a3a3a");
-    deck.addColorStop(0.25, "#a8743e");
-    deck.addColorStop(1, "#e7b56a");
+    deck.addColorStop(0, b.deck[0]);
+    deck.addColorStop(0.25, b.deck[1]);
+    deck.addColorStop(1, b.deck[2]);
     this.deckGrad = deck;
+  }
+
+  /** Swap the 5-biome palette when the stage changes (menu previews the next stage). */
+  private syncBiome(stage: number): void {
+    if (stage === this.biomeStage) return;
+    this.biomeStage = stage;
+    const next = biomeFor(stage);
+    if (next !== this.biome) {
+      this.biome = next;
+      this.buildGradients();
+    }
   }
 
   private scaleAt(z: number): number {
@@ -237,8 +420,21 @@ export class Renderer {
 
   render(e: AstraRushEngine): void {
     this.ensureSize();
+    this.syncBiome(e.stage);
     const c = this.ctx;
     const t = e.time;
+    const rdt = Math.min(0.1, Math.max(0, t - this.lastT));
+    this.lastT = t;
+    if (this.biome.storm) {
+      this.lightning = Math.max(0, this.lightning - rdt * 4);
+      this.nextStrike -= rdt;
+      if (this.nextStrike <= 0) {
+        this.lightning = 1;
+        this.nextStrike = 2.2 + Math.random() * 3.5;
+      }
+    } else {
+      this.lightning = 0;
+    }
 
     c.save();
     if (e.screenShake > 0) {
@@ -276,6 +472,63 @@ export class Renderer {
     if (e.feverTimer > 0 && e.phase === "playing") this.drawFeverLines(e, t);
     this.drawVignettes(e, t);
     if (e.phase === "playing") this.drawComboPill(e, t);
+    this.drawMissionToast(e);
+  }
+
+  // ── Quick Mission toast ───────────────────────────────────
+
+  private drawMissionToast(e: AstraRushEngine): void {
+    const m = e.missionToast;
+    if (!m) return;
+    const c = this.ctx;
+    const age = m.maxTimer - m.timer;
+    const inP = Math.min(1, age / 0.35);
+    const a = Math.max(0, Math.min(1, age / 0.12, m.timer / 0.35));
+    if (a <= 0.01) return;
+    const scale = 0.6 + 0.4 * easeOutBack(inP);
+    const fs = Math.max(13, Math.min(22, this.u * 0.068));
+    const y = Math.max(176, this.h * 0.235) - (1 - inP) * 24;
+    c.save();
+    c.font = `900 ${Math.round(fs)}px ${FONT}`;
+    const tw1 = c.measureText(m.text).width;
+    c.font = `800 ${Math.round(fs * 0.62)}px ${FONT}`;
+    const tw2 = c.measureText(m.sub).width;
+    const pw = Math.min(this.w - 16, Math.max(tw1, tw2) + fs * 1.8);
+    const ph = fs * 2.35;
+    c.globalAlpha = a;
+    c.translate(this.cx, y);
+    c.scale(scale, scale);
+    c.globalCompositeOperation = "lighter";
+    this.glowRaw("#4dff9a", 0, 0, pw * 0.62, 0.35);
+    c.globalCompositeOperation = "source-over";
+    c.fillStyle = "rgba(4,20,12,0.9)";
+    roundRectPath(c, -pw / 2 - 2, -ph / 2 - 2, pw + 4, ph + 4, ph / 2 + 2);
+    c.fill();
+    const g = c.createLinearGradient(0, -ph / 2, 0, ph / 2);
+    g.addColorStop(0, "#1a7a4a");
+    g.addColorStop(1, "#0a3a22");
+    c.fillStyle = g;
+    roundRectPath(c, -pw / 2, -ph / 2, pw, ph, ph / 2);
+    c.fill();
+    c.strokeStyle = "#4dff9a";
+    c.lineWidth = 2;
+    c.stroke();
+    // gleam sweep
+    c.save();
+    roundRectPath(c, -pw / 2, -ph / 2, pw, ph, ph / 2);
+    c.clip();
+    const gx = -pw / 2 + ((age * 1.4) % 1.4) * pw;
+    c.fillStyle = "rgba(255,255,255,0.18)";
+    c.beginPath();
+    c.moveTo(gx, -ph / 2);
+    c.lineTo(gx + fs, -ph / 2);
+    c.lineTo(gx, ph / 2);
+    c.lineTo(gx - fs, ph / 2);
+    c.fill();
+    c.restore();
+    strokedText(c, m.text, 0, -fs * 0.38, fs, "#ffe066", "rgba(0,20,8,0.9)");
+    strokedText(c, m.sub, 0, fs * 0.55, fs * 0.62, "#e6fff0", "rgba(0,20,8,0.9)");
+    c.restore();
   }
 
   // ── Combo Fever FX ────────────────────────────────────────
@@ -383,15 +636,50 @@ export class Renderer {
 
   private drawSky(t: number): void {
     const c = this.ctx;
+    const b = this.biome;
     c.fillStyle = this.skyGrad ?? "#120a3a";
     c.fillRect(-20, -20, this.w + 40, this.horizonY + 22);
     c.fillStyle = "#fff";
     for (const s of this.stars) {
       const a = 0.35 + 0.65 * Math.abs(Math.sin(t * 1.3 + s.tw));
-      c.globalAlpha = a * (1 - s.y * 0.9);
+      c.globalAlpha = a * (1 - s.y * 0.9) * b.starAlpha;
       c.fillRect(s.x * this.w, s.y * this.horizonY * 0.8, s.r, s.r);
     }
     c.globalAlpha = 1;
+    // horizon glow band in the biome's warm/cool accent
+    c.save();
+    c.globalCompositeOperation = "lighter";
+    const hg = c.createLinearGradient(0, this.horizonY - this.h * 0.09, 0, this.horizonY + 2);
+    hg.addColorStop(0, hexA(b.sunGlow, 0));
+    hg.addColorStop(1, hexA(b.sunGlow, 0.32));
+    c.fillStyle = hg;
+    c.fillRect(-20, this.horizonY - this.h * 0.09, this.w + 40, this.h * 0.09 + 2);
+    c.restore();
+    if (b.storm && this.lightning > 0) this.drawLightning(t);
+  }
+
+  /** Lanka storm: forked bolt + sky strobe. */
+  private drawLightning(t: number): void {
+    const c = this.ctx;
+    const a = this.lightning;
+    c.save();
+    c.globalCompositeOperation = "lighter";
+    c.fillStyle = `rgba(255,240,190,${(a * 0.35).toFixed(3)})`;
+    c.fillRect(-20, -20, this.w + 40, this.horizonY + 22);
+    const seed = Math.floor(this.nextStrike * 1000);
+    let x = this.w * (0.15 + hash01(seed, 1) * 0.7);
+    let y = 0;
+    c.strokeStyle = `rgba(255,250,220,${a.toFixed(3)})`;
+    c.lineWidth = 1.5 + a * 2;
+    c.beginPath();
+    c.moveTo(x, y);
+    for (let i = 1; i <= 7; i++) {
+      x += (hash01(seed + i, 2) - 0.5) * this.w * 0.08 * (1 + Math.sin(t * 40) * 0.05);
+      y = (this.horizonY * 0.92 * i) / 7;
+      c.lineTo(x, y);
+    }
+    c.stroke();
+    c.restore();
   }
 
   private drawSun(t: number): void {
@@ -399,13 +687,14 @@ export class Renderer {
     const x = this.cx;
     const y = this.horizonY - this.h * 0.012;
     const R = Math.min(this.w, this.h) * 0.2;
+    const b = this.biome;
     c.save();
     c.globalCompositeOperation = "lighter";
-    this.drawGlow("#ff9a2a", x, y, R * 2.6, 0.55);
+    this.drawGlow(b.sunGlow, x, y, R * 2.6, 0.55);
     // rotating rays
     c.translate(x, y);
     c.rotate(t * 0.12);
-    c.fillStyle = "rgba(255,214,120,0.16)";
+    c.fillStyle = b.sunRays;
     for (let i = 0; i < 24; i++) {
       const a = (i / 24) * TAU;
       const len = R * (i % 2 ? 1.25 : 1.75);
@@ -417,7 +706,7 @@ export class Renderer {
     }
     // mandala petals (counter-rotating)
     c.rotate(-t * 0.3);
-    c.strokeStyle = "rgba(255,230,150,0.55)";
+    c.strokeStyle = b.sunPetals;
     c.lineWidth = 1.5;
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * TAU;
@@ -435,13 +724,24 @@ export class Renderer {
 
     // solar disk
     const g = c.createRadialGradient(x, y, 0, x, y, R * 0.46);
-    g.addColorStop(0, "#fffbe8");
-    g.addColorStop(0.45, "#ffe07a");
-    g.addColorStop(1, "#ff8a1a");
+    g.addColorStop(0, b.sunDisk[0]);
+    g.addColorStop(0.45, b.sunDisk[1]);
+    g.addColorStop(1, b.sunDisk[2]);
     c.fillStyle = g;
     c.beginPath();
     c.arc(x, y, R * 0.46, 0, TAU);
     c.fill();
+    if (b.eclipse) {
+      // Indrajit eclipse: dark moon with a pulsing violet corona rim
+      const mx = x + Math.sin(t * 0.25) * R * 0.04;
+      fillDisc(c, mx, y, R * 0.41, "#0a0218");
+      c.strokeStyle = `rgba(240,200,255,${(0.65 + Math.sin(t * 2) * 0.2).toFixed(3)})`;
+      c.lineWidth = 2;
+      c.beginPath();
+      c.arc(mx, y, R * 0.42, 0, TAU);
+      c.stroke();
+      return;
+    }
     c.strokeStyle = "rgba(255,255,255,0.6)";
     c.lineWidth = 2;
     c.beginPath();
@@ -455,7 +755,7 @@ export class Renderer {
     const n = this.skyline.length;
     const step = this.w / (n - 1);
     const hy = this.horizonY;
-    c.fillStyle = "rgba(40,10,50,0.85)";
+    c.fillStyle = this.biome.skyline;
     c.beginPath();
     c.moveTo(0, hy);
     for (let i = 0; i < n; i++) {
@@ -482,9 +782,10 @@ export class Renderer {
     c.save();
     c.globalCompositeOperation = "lighter";
     const refl = c.createLinearGradient(0, this.horizonY, 0, this.h);
-    refl.addColorStop(0, "rgba(255,190,90,0.55)");
-    refl.addColorStop(0.5, "rgba(255,140,60,0.08)");
-    refl.addColorStop(1, "rgba(255,140,60,0)");
+    const rgb = this.biome.refl;
+    refl.addColorStop(0, `rgba(${rgb},${(0.55 + this.lightning * 0.3).toFixed(3)})`);
+    refl.addColorStop(0.5, `rgba(${rgb},0.08)`);
+    refl.addColorStop(1, `rgba(${rgb},0)`);
     c.fillStyle = refl;
     c.beginPath();
     c.moveTo(this.cx - this.w * 0.06, this.horizonY);
@@ -495,7 +796,7 @@ export class Renderer {
     // wave shimmer lines
     const sp = 1.1;
     const off = (e.scroll * DEPTH) % sp;
-    c.strokeStyle = "rgba(160,200,255,0.5)";
+    c.strokeStyle = this.biome.shimmer;
     for (let k = 0; k < 34; k++) {
       const d = k * sp - off - 0.6;
       const z = 1 - d / DEPTH;
@@ -531,8 +832,9 @@ export class Renderer {
     const c = this.ctx;
     const zFar = -3.5;
     const zNear = 1.08;
+    const bio = this.biome;
     // side walls (thickness into the sea)
-    c.fillStyle = "#3a2216";
+    c.fillStyle = bio.wall;
     for (const side of [-1, 1]) {
       c.beginPath();
       c.moveTo(this.sx(side * 1.06, zFar), this.sy(zFar));
@@ -571,10 +873,10 @@ export class Renderer {
     // glowing golden dharma path
     c.save();
     c.globalCompositeOperation = "lighter";
-    c.fillStyle = "rgba(255,200,80,0.14)";
+    c.fillStyle = `rgba(${bio.path},${(0.14 + this.lightning * 0.12).toFixed(3)})`;
     this.quad(-0.18, 0.18, zFar, zNear);
     c.fill();
-    c.fillStyle = "rgba(255,230,140,0.35)";
+    c.fillStyle = `rgba(${bio.path},0.38)`;
     const dsp = 1.0;
     const doff = (e.scroll * DEPTH) % dsp;
     for (let k = 0; k < 40; k++) {
@@ -588,10 +890,10 @@ export class Renderer {
     c.restore();
     // golden rails
     for (const side of [-1, 1]) {
-      c.fillStyle = "#ffcf5a";
+      c.fillStyle = bio.rail;
       this.quad(side * 1.0, side * 1.07, zFar, zNear, 0.04, 0.04);
       c.fill();
-      c.fillStyle = "#b57a1f";
+      c.fillStyle = bio.railShade;
       this.quad(side * 1.0, side * 1.07, zFar, zNear, 0, 0);
       c.globalAlpha = 0.6;
       c.fill();
@@ -613,9 +915,10 @@ export class Renderer {
         const pw = 0.07 * this.u * s;
         const ph = 0.34 * this.u * s;
         // pillar
-        c.fillStyle = "#6b3f1e";
+        const bio = this.biome;
+        c.fillStyle = bio.pillar;
         c.fillRect(x - pw / 2, y - ph, pw, ph);
-        c.fillStyle = "#ffcf5a";
+        c.fillStyle = bio.rail;
         c.fillRect(x - pw * 0.7, y - ph - pw * 0.35, pw * 1.4, pw * 0.4);
         c.fillRect(x - pw * 0.6, y - ph * 0.45, pw * 1.2, pw * 0.22);
         // torch flame
@@ -623,8 +926,8 @@ export class Renderer {
         const flick = 0.85 + Math.sin(t * 17 + k * 3 + side) * 0.1 + Math.random() * 0.05;
         c.save();
         c.globalCompositeOperation = "lighter";
-        this.drawGlow("#ff8a1a", x, fy - pw * 0.4, pw * 3.2 * flick, 0.8);
-        c.fillStyle = "#ffe27a";
+        this.drawGlow(bio.torch, x, fy - pw * 0.4, pw * 3.2 * flick, 0.8);
+        c.fillStyle = bio.torchCore;
         c.beginPath();
         c.moveTo(x - pw * 0.45, fy);
         c.quadraticCurveTo(x, fy - pw * 2.2 * flick, x + pw * 0.45, fy);
@@ -3089,40 +3392,73 @@ export class Renderer {
 
   private drawSenaBadge(e: AstraRushEngine): void {
     const c = this.ctx;
-    const x = this.sx(e.playerX, PLAYER_LINE_Z);
+    const gain = e.senaGain;
+    const loss = e.senaLoss;
+    // punch: snap to 1.4× then ease-back (slight undershoot) to 1× as senaPop decays 1 → 0
+    const pop = e.senaPop > 0 ? 1.4 - 0.4 * easeOutBack(1 - e.senaPop) : 1;
+    // crimson loss shake
+    const shake = loss > 0 ? Math.sin(e.time * 90) * loss * this.u * 0.012 : 0;
+    const x = this.sx(e.playerX, PLAYER_LINE_Z) + shake;
     const y = this.sy(PLAYER_LINE_Z) - this.u * 0.27;
-    const pop = 1 + e.senaPop * 0.35;
-    const fs = Math.round(this.u * 0.11 * pop);
+    const fs = Math.round(this.u * 0.11);
     const text = `⚔ ${Math.round(e.sena)}`;
     c.font = `900 ${fs}px ${FONT}`;
     const tw = c.measureText(text).width;
     const pw = tw + fs * 1.1;
     const ph = fs * 1.45;
-    const g = c.createLinearGradient(0, y - ph / 2, 0, y + ph / 2);
+
+    c.save();
+    c.translate(x, y);
+    c.scale(pop, pop);
+    // glows: gold idle, emerald on gain, crimson on loss
+    c.globalCompositeOperation = "lighter";
+    this.glowRaw("#ffcc33", 0, 0, pw * 0.75, 0.3 + e.senaPop * 0.25);
+    if (gain > 0) {
+      this.glowRaw("#2ef58a", 0, 0, pw * (0.85 + (1 - gain) * 0.5), gain * 0.9);
+    }
+    if (loss > 0) this.glowRaw("#ff2d55", 0, 0, pw * 0.95, loss * 0.85);
+    c.globalCompositeOperation = "source-over";
+
+    c.fillStyle = "rgba(40,15,0,0.85)";
+    roundRectPath(c, -pw / 2 - 2, -ph / 2 - 2, pw + 4, ph + 4, ph / 2 + 2);
+    c.fill();
+    const g = c.createLinearGradient(0, -ph / 2, 0, ph / 2);
     g.addColorStop(0, "#fff1a8");
     g.addColorStop(0.5, "#ffcc33");
     g.addColorStop(1, "#e08a10");
-    c.save();
-    c.globalCompositeOperation = "lighter";
-    this.drawGlow("#ffcc33", x, y, pw * 0.75, 0.35 + e.senaPop * 0.4);
-    c.restore();
-    c.fillStyle = "rgba(40,15,0,0.85)";
-    roundRectPath(c, x - pw / 2 - 2, y - ph / 2 - 2, pw + 4, ph + 4, ph / 2 + 2);
-    c.fill();
     c.fillStyle = g;
-    roundRectPath(c, x - pw / 2, y - ph / 2, pw, ph, ph / 2);
+    roundRectPath(c, -pw / 2, -ph / 2, pw, ph, ph / 2);
     c.fill();
-    c.fillStyle = "#3a1800";
+    // tint overlay: emerald / crimson flash fading back to gold
+    if (gain > 0 || loss > 0) {
+      const tg = c.createLinearGradient(0, -ph / 2, 0, ph / 2);
+      if (loss >= gain) {
+        tg.addColorStop(0, "#ff8aa0");
+        tg.addColorStop(1, "#c0102e");
+      } else {
+        tg.addColorStop(0, "#b6ffd6");
+        tg.addColorStop(1, "#0fa860");
+      }
+      c.globalAlpha = Math.max(gain, loss) * 0.85;
+      c.fillStyle = tg;
+      c.fill();
+      c.globalAlpha = 1;
+      c.strokeStyle = loss >= gain ? "#ffd0d8" : "#e6fff0";
+      c.lineWidth = 2;
+      c.stroke();
+    }
+    c.fillStyle = loss > 0.35 && loss >= gain ? "#ffffff" : "#3a1800";
     c.textAlign = "center";
     c.textBaseline = "middle";
-    c.fillText(text, x, y + fs * 0.05);
+    c.fillText(text, 0, fs * 0.05);
     // pointer tail
-    c.fillStyle = "#e08a10";
+    c.fillStyle = loss > 0.35 && loss >= gain ? "#c0102e" : gain > 0.35 ? "#0fa860" : "#e08a10";
     c.beginPath();
-    c.moveTo(x - fs * 0.25, y + ph / 2 - 1);
-    c.lineTo(x + fs * 0.25, y + ph / 2 - 1);
-    c.lineTo(x, y + ph / 2 + fs * 0.3);
+    c.moveTo(-fs * 0.25, ph / 2 - 1);
+    c.lineTo(fs * 0.25, ph / 2 - 1);
+    c.lineTo(0, ph / 2 + fs * 0.3);
     c.fill();
+    c.restore();
   }
 
   // ── FX ────────────────────────────────────────────────────

@@ -3,9 +3,12 @@
 // ─────────────────────────────────────────────────────────────
 import * as sfx from "./audio";
 import { hapticBadGate, hapticBossHit, hapticFever, hapticGoodGate, hapticVictory } from "./haptics";
-import { getDamageMultiplier, getFireRateMultiplier, getStartingSena } from "./storage";
+import { getDamageMultiplier, getFireRateMultiplier, getStartingSena, saveMeta } from "./storage";
 import {
   BOSS_NAMES,
+  describeMission,
+  MISSION_CUMULATIVE,
+  MISSION_ICONS,
   WEAPON_LABELS,
   WEAPON_ORDER,
   type Barrel,
@@ -16,6 +19,8 @@ import {
   type GateOp,
   type GateSide,
   type MetaProgress,
+  type Mission,
+  type MissionKind,
   type Particle,
   type ParticleKind,
   type Projectile,
@@ -93,6 +98,19 @@ export interface Banner {
   maxTimer: number;
 }
 
+export interface MissionToast {
+  text: string;
+  sub: string;
+  timer: number;
+  maxTimer: number;
+}
+
+const MISSION_TOAST_DURATION = 2.4;
+/** seconds into a run when the guaranteed astra barrel spawns (breaks ~7-8s) */
+const OPENER_BARREL_AT = 6.4;
+/** z of the opener gate row: reached ~4s into the run */
+const OPENER_GATE_Z = 0.17;
+
 type SpawnKind = "gates" | "wave" | "barrel" | "mixed" | "brutes";
 
 export class AstraRushEngine {
@@ -101,9 +119,19 @@ export class AstraRushEngine {
 
   stage = 1;
   sena = 0;
-  /** smoothed for badge animation */
+  /** 1 → 0 badge punch timer (gain or loss) */
   senaPop = 0;
+  /** 1 → 0 emerald glow after gaining warriors */
+  senaGain = 0;
+  /** 1 → 0 crimson flash after losing warriors */
+  senaLoss = 0;
   peakSena = 0;
+
+  /** missions completed during the current run (Victory / Defeat recap) */
+  completedMissions: Mission[] = [];
+  missionToast: MissionToast | null = null;
+  private toastQueue: MissionToast[] = [];
+  private openerBarrelPending = false;
 
   playerX = 0;
   targetX = 0;
@@ -221,6 +249,11 @@ export class AstraRushEngine {
     this.sena = clamp(doubleStartSena ? base * 2 : base, 1, MAX_SENA);
     this.peakSena = this.sena;
     this.senaPop = 1;
+    this.senaGain = doubleStartSena ? 1 : 0;
+    this.senaLoss = 0;
+    this.completedMissions = [];
+    this.missionToast = null;
+    this.toastQueue = [];
     this.playerX = 0;
     this.targetX = 0;
     this.weapon = "bow";
@@ -249,14 +282,20 @@ export class AstraRushEngine {
     this.resetCombo(true);
     this.resetTimeFx();
     this.fireTimer = 0;
-    this.spawnTimer = 1.0;
-    this.spawnIndex = 0;
+    // First-30s dopamine curve: a guaranteed all-positive gate row is already
+    // close (reached ~4s), the guaranteed astra barrel lands ~5s, and the regular
+    // cycle starts after the opener (index 1 → skips the cycle's first gate row).
+    this.spawnTimer = 2.4;
+    this.spawnIndex = 1;
+    this.openerBarrelPending = true;
+    this.spawnOpenerGates();
     this.bossMinionTimer = 0;
     this.endTimer = -1;
     this.pendingPhase = null;
     this.phase = "playing";
     this.showBanner(`STAGE ${this.stage}`, doubleStartSena ? "×2 SENA BLESSING!" : "CROSS THE SETU!", "#ffd34d", 1.6);
     if (doubleStartSena) this.addText(this.playerX, PLAYER_LINE_Z, `×2 SENA!`, "#4dff9a", 1.3);
+    this.trackMission("peakSena", this.peakSena);
   }
 
   toMenu(): void {
@@ -267,8 +306,15 @@ export class AstraRushEngine {
     this.barrels = [];
     this.enemies = [];
     this.projectiles = [];
+    // bug fix: leftover run texts / sparks no longer float over the menu
+    this.particles = [];
+    this.floatingTexts = [];
     this.boss = null;
     this.banner = null;
+    this.missionToast = null;
+    this.toastQueue = [];
+    this.senaGain = 0;
+    this.senaLoss = 0;
     this.overdriveTimer = 0;
     this.resetCombo(false);
     this.resetTimeFx();
@@ -302,6 +348,8 @@ export class AstraRushEngine {
     this.reviveUsed = true;
     this.sena = clamp(Math.max(0, this.sena) + 20, 1, MAX_SENA);
     this.senaPop = 1;
+    this.senaGain = 1;
+    this.senaLoss = 0;
     this.invulnTimer = 2;
     this.combo = 0;
     this.comboTimer = 0;
@@ -333,7 +381,9 @@ export class AstraRushEngine {
     this.screenShake = Math.max(0, this.screenShake - dt * 2.2);
     this.hitFlash = Math.max(0, this.hitFlash - dt * 3);
     this.goldFlash = Math.max(0, this.goldFlash - dt * 2);
-    this.senaPop = Math.max(0, this.senaPop - dt * 4);
+    this.senaPop = Math.max(0, this.senaPop - dt * 2.8);
+    this.senaGain = Math.max(0, this.senaGain - dt * 2.2);
+    this.senaLoss = Math.max(0, this.senaLoss - dt * 2.6);
     this.comboPop = Math.max(0, this.comboPop - dt * 5);
     this.critTextCooldown -= dt;
 
@@ -341,6 +391,12 @@ export class AstraRushEngine {
       this.banner.timer -= dt;
       if (this.banner.timer <= 0) this.banner = null;
     }
+    // mission toasts use real time so boss-kill slow-mo doesn't stall them
+    if (this.missionToast) {
+      this.missionToast.timer -= realDt;
+      if (this.missionToast.timer <= 0) this.missionToast = null;
+    }
+    if (!this.missionToast) this.missionToast = this.toastQueue.shift() ?? null;
 
     // steering (smooth follow)
     const k = 1 - Math.exp(-dt * 14);
@@ -376,7 +432,10 @@ export class AstraRushEngine {
     this.updateParticles(dt);
     this.updateTexts(dt);
 
-    if (this.sena > this.peakSena) this.peakSena = this.sena;
+    if (this.sena > this.peakSena) {
+      this.peakSena = this.sena;
+      this.trackMission("peakSena", this.peakSena);
+    }
 
     // end-of-run transitions
     if (this.endTimer >= 0) {
@@ -402,14 +461,24 @@ export class AstraRushEngine {
       return;
     }
     if (this.progress > 0.95) return;
+
+    // guaranteed astra upgrade: centred on the Sena so a new player can't miss it
+    if (this.openerBarrelPending && this.runTime >= OPENER_BARREL_AT) {
+      this.openerBarrelPending = false;
+      this.spawnBarrel(clamp(this.targetX, -0.4, 0.4), true);
+    }
+
     this.spawnTimer -= dt;
     if (this.spawnTimer > 0) return;
 
     const cycle: readonly SpawnKind[] = ["gates", "wave", "barrel", "wave", "gates", "mixed", "wave", "brutes"];
     let kind = cycle[this.spawnIndex % cycle.length] ?? "wave";
-    if (this.spawnIndex > 0 && Math.random() < 0.15) kind = pick(["wave", "mixed", "barrel"] as const);
+    if (this.spawnIndex > 1 && Math.random() < 0.15) kind = pick(["wave", "mixed", "barrel"] as const);
     if (this.stage < 2 && kind === "brutes") kind = "wave";
+    // the opener barrel owns the first upgrade — no random barrel competes with it
+    if (this.openerBarrelPending && (kind === "barrel" || kind === "mixed")) kind = "wave";
     this.spawnIndex++;
+    const ease = this.earlyEase;
 
     switch (kind) {
       case "gates":
@@ -417,28 +486,55 @@ export class AstraRushEngine {
         this.spawnTimer = 2.0;
         break;
       case "wave":
-        this.spawnWave(3 + Math.floor(this.stage * 0.8) + randInt(0, 3), -0.04);
+        this.spawnWave(this.eased(3 + Math.floor(this.stage * 0.8) + randInt(0, 3), ease), -0.04);
         this.spawnTimer = 1.9;
         break;
       case "barrel":
         this.spawnBarrel(rand(-0.6, 0.6));
-        this.spawnWave(2 + Math.floor(this.stage * 0.4), -0.18);
+        this.spawnWave(this.eased(2 + Math.floor(this.stage * 0.4), ease), -0.18);
         this.spawnTimer = 1.8;
         break;
       case "mixed": {
         const bx = Math.random() < 0.5 ? -0.5 : 0.5;
         this.spawnBarrel(bx);
-        this.spawnWave(3 + Math.floor(this.stage * 0.6), -0.1, -bx);
+        this.spawnWave(this.eased(3 + Math.floor(this.stage * 0.6), ease), -0.1, -bx);
         this.spawnTimer = 2.0;
         break;
       }
       case "brutes":
         for (let i = 0; i < 1 + Math.floor(this.stage / 4); i++) this.spawnEnemy(rand(-0.6, 0.6), -0.05 - i * 0.08, true);
-        this.spawnWave(2 + Math.floor(this.stage * 0.5), -0.12);
+        this.spawnWave(this.eased(2 + Math.floor(this.stage * 0.5), ease), -0.12);
         this.spawnTimer = 2.1;
         break;
     }
-    this.spawnTimer *= Math.max(0.72, 1 - this.stage * 0.015);
+    // early-run breathing room on the first stages, then the normal stage ramp
+    this.spawnTimer *= Math.max(0.72, 1 - this.stage * 0.015) * (1 + (1 - ease) * 0.35);
+  }
+
+  /**
+   * 0.55..1 ramp over the first ~22s of Stage 1 (0.8..1 on Stage 2) so a new
+   * player survives the opening and reaches Tataka; Stage 3+ is always 1.
+   */
+  private get earlyEase(): number {
+    if (this.stage >= 3 || this.bossSpawned) return 1;
+    const lo = this.stage === 1 ? 0.55 : 0.8;
+    return clamp(lo + (this.runTime / 22) * (1 - lo), lo, 1);
+  }
+
+  private eased(count: number, ease: number): number {
+    return Math.max(2, Math.round(count * ease));
+  }
+
+  /** Opening gate row: both sides positive; ×2 sits on the right, where an idle player (x = 0) runs. */
+  private spawnOpenerGates(): void {
+    const add = 3 + this.stage;
+    const right = this.makeGate("right", "mul", 2);
+    const left = this.makeGate("left", "add", add);
+    right.z = OPENER_GATE_Z;
+    left.z = OPENER_GATE_Z;
+    // quick to tick up so the very first shots visibly "do something"
+    left.hitsToUpgrade = Math.min(left.hitsToUpgrade, 3);
+    this.gates.push(left, right);
   }
 
   private randomGood(): { op: GateOp; value: number } {
@@ -448,6 +544,8 @@ export class AstraRushEngine {
 
   private randomBad(): { op: GateOp; value: number } {
     if (Math.random() < 0.25 && this.stage >= 2) return { op: "div", value: Math.random() < 0.75 ? 2 : 3 };
+    // Stage 1: a wrong pick stings but never wipes a 5-10 Sena opening squad
+    if (this.stage === 1) return { op: "sub", value: randInt(2, 5) };
     return { op: "sub", value: randInt(3, 8) + Math.floor(this.stage * 1.0) };
   }
 
@@ -495,12 +593,18 @@ export class AstraRushEngine {
     };
   }
 
-  private spawnBarrel(x: number): void {
-    const hp = Math.round((14 + this.stage * 9) * Math.pow(1.1, this.stage - 1));
-    const tier = WEAPON_ORDER.indexOf(this.weapon);
+  private spawnBarrel(x: number, guaranteedWeapon = false): void {
+    let hp = Math.round((14 + this.stage * 9) * Math.pow(1.1, this.stage - 1));
+    // the opener barrel must pop in ~1-2s of bow fire, whatever the stage
+    if (guaranteedWeapon) hp = Math.max(8, Math.round(hp * (this.stage === 1 ? 0.7 : 0.55)));
+    // highest tier already promised by a barrel still on the bridge (prevents duplicate offers)
+    let tier = WEAPON_ORDER.indexOf(this.weapon);
+    for (const o of this.barrels) {
+      if (o.hp > 0 && o.rewardType === "weapon" && o.weaponReward) tier = Math.max(tier, WEAPON_ORDER.indexOf(o.weaponReward));
+    }
     const maxTier = this.stage >= 4 ? 4 : 3;
     const canWeapon = tier < maxTier;
-    const r = Math.random();
+    const r = guaranteedWeapon && canWeapon ? 0 : Math.random();
     const b: Barrel = {
       id: this.nextId++,
       x: clamp(x, -0.7, 0.7),
@@ -536,7 +640,8 @@ export class AstraRushEngine {
 
   private spawnEnemy(x: number, z: number, brute: boolean): Enemy {
     const s = this.stage;
-    const baseHp = (2.2 + s * 1.15) * Math.pow(1.11, s - 1) * rand(0.8, 1.25);
+    const ease = this.earlyEase;
+    const baseHp = (2.2 + s * 1.15) * Math.pow(1.11, s - 1) * rand(0.8, 1.25) * (0.6 + 0.4 * ease);
     const hp = Math.max(1, Math.round(brute ? baseHp * 4.5 : baseHp));
     const e: Enemy = {
       id: this.nextId++,
@@ -643,6 +748,9 @@ export class AstraRushEngine {
         for (const g of this.gates) {
           if (g.consumed || p.hitIds.has(g.id)) continue;
           if (g.z > oldZ + 0.01 || g.z < p.z - 0.01) continue;
+          // bug fix: gate panels end at |x| 0.96 — spread shots flying past the
+          // outer frame (over the rails) no longer tick and get eaten by a gate
+          if (Math.abs(p.x) > 0.98) continue;
           const side: GateSide = p.x < 0 ? "left" : "right";
           if (side !== g.side) continue;
           p.hitIds.add(g.id);
@@ -740,8 +848,10 @@ export class AstraRushEngine {
     if (wasBad && nowGood) {
       this.addText(gx, g.z, "FLIP!", "#4dff9a", 1.1);
       this.burst(gx, g.z, "#4dff9a", 18, 0.5, 0.3);
+      this.ring(gx, g.z, "#4dff9a", 0.5);
       sfx.playGateGood();
       this.bumpCombo();
+      this.trackMission("flipGates", 1);
     } else {
       sfx.playGateTick(g.ticks);
     }
@@ -759,6 +869,16 @@ export class AstraRushEngine {
     this.screenShake = Math.max(this.screenShake, 0.25);
     sfx.playBarrelBreak();
     this.bumpCombo();
+    this.trackMission("barrels", 1);
+    // bug fix: a stale lower-tier weapon barrel smashed after a better one used to
+    // DOWNGRADE the astra — it now pays out Sena instead
+    if (b.rewardType === "weapon") {
+      const w = b.weaponReward ?? "agneyastra";
+      if (WEAPON_ORDER.indexOf(w) <= WEAPON_ORDER.indexOf(this.weapon)) {
+        b.rewardType = "sena";
+        b.amount = 6 + this.stage * 2;
+      }
+    }
     switch (b.rewardType) {
       case "weapon": {
         const w = b.weaponReward ?? "agneyastra";
@@ -803,6 +923,7 @@ export class AstraRushEngine {
       this.kills++;
       this.runCoins += (e.brute ? 3 : 1) * this.coinMult;
       this.bumpCombo();
+      this.trackMission("kills", 1);
       this.burst(e.x, e.z, "#ff3b5c", e.brute ? 22 : 12, e.brute ? 0.7 : 0.45, 0.06);
       this.burst(e.x, e.z, "#ffd34d", 6, 0.35, 0.06);
       if (e.brute) {
@@ -835,6 +956,7 @@ export class AstraRushEngine {
     this.slowMoTimer = SLOWMO_DURATION;
     this.endTimer = 1.8;
     this.pendingPhase = "victory";
+    this.trackMission("clearStage", this.stage);
   }
 
   // ── World objects ─────────────────────────────────────────
@@ -887,17 +1009,27 @@ export class AstraRushEngine {
     const gx = g.side === "left" ? -0.49 : 0.49;
     if (good) {
       this.senaPop = 1;
+      this.senaGain = 1;
+      this.senaLoss = 0;
       this.goldFlash = Math.max(this.goldFlash, 0.45);
-      this.addText(this.playerX, PLAYER_LINE_Z - 0.05, text, g.op === "mul" ? "#5ff2ff" : "#4dff9a", 1.5);
-      this.burst(gx, g.z, g.op === "mul" ? "#5ff2ff" : "#4dff9a", 30, 0.7, 0.3);
+      this.screenShake = Math.max(this.screenShake, 0.14);
+      const col = g.op === "mul" ? "#5ff2ff" : "#4dff9a";
+      this.addText(this.playerX, PLAYER_LINE_Z - 0.05, text, col, g.op === "mul" ? 1.75 : 1.5);
+      this.burst(gx, g.z, col, 30, 0.7, 0.3);
+      this.burst(this.playerX, PLAYER_LINE_Z, col, 14, 0.5, 0.15);
       this.ring(this.playerX, PLAYER_LINE_Z, "#4dff9a", 0.7);
+      this.ring(this.playerX, PLAYER_LINE_Z, "#ffffff", 0.42);
       sfx.playGateGood();
       hapticGoodGate();
     } else {
+      this.senaPop = 1;
+      this.senaLoss = 1;
+      this.senaGain = 0;
       this.hitFlash = Math.max(this.hitFlash, 0.6);
       this.screenShake = Math.max(this.screenShake, 0.35);
       this.addText(this.playerX, PLAYER_LINE_Z - 0.05, text, "#ff4d6d", 1.4);
       this.burst(gx, g.z, "#ff4d6d", 24, 0.6, 0.3);
+      this.ring(this.playerX, PLAYER_LINE_Z, "#ff2d55", 0.8);
       sfx.playGateBad();
       hapticBadGate();
     }
@@ -958,7 +1090,10 @@ export class AstraRushEngine {
       this.bossMinionTimer = Math.max(1.4, 2.6 - this.stage * 0.06);
       const n = 2 + Math.floor(this.stage * 0.5) + randInt(0, 2);
       for (let i = 0; i < n; i++) {
-        const m = this.spawnEnemy(clamp(e.x + rand(-0.35, 0.35), -0.85, 0.85), e.z + 0.03 + rand(0, 0.04), false);
+        // bug fix: a boss pressed close (z ≈ 0.9) used to spawn minions ON the player
+        // line → unavoidable instant contact damage. Minions now emerge ≤ z 0.68.
+        const mz = Math.min(e.z + 0.03 + rand(0, 0.04), 0.68 - rand(0, 0.06));
+        const m = this.spawnEnemy(clamp(e.x + rand(-0.35, 0.35), -0.85, 0.85), mz, false);
         m.hp = Math.max(1, Math.round(m.hp * 0.7));
         m.maxHp = m.hp;
       }
@@ -971,10 +1106,21 @@ export class AstraRushEngine {
         this.hitFlash = 1;
         this.addText(this.playerX, PLAYER_LINE_Z - 0.06, `-${e.contactCost}`, "#ff4d6d", 1.4);
         sfx.playHurt();
+        // bug fix: brief grace after the boss slam so the minions it was carrying
+        // can't chain-drain the squad in the same instant
+        this.invulnTimer = Math.max(this.invulnTimer, 0.6);
       }
       e.z = 0.45;
+      e.flashTimer = 0.12;
       this.screenShake = 1;
       this.ring(this.playerX, PLAYER_LINE_Z, "#ff4d6d", 1.2);
+      // knockback shove: Asuras caught between the boss and the Sena are blown away
+      for (const m of this.enemies) {
+        if (!m.isBoss && m.hp > 0 && m.z > 0.75) {
+          m.hp = 0;
+          this.burst(m.x, m.z, "#ff7a8c", 6, 0.35, 0.05);
+        }
+      }
     }
   }
 
@@ -999,6 +1145,7 @@ export class AstraRushEngine {
     this.comboTimer = COMBO_DECAY;
     this.comboPop = 1;
     if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+    this.trackMission("combo", this.combo);
     if (this.combo >= FEVER_THRESHOLD && this.feverTimer <= 0 && this.feverCooldown <= 0) this.startFever();
   }
 
@@ -1012,6 +1159,7 @@ export class AstraRushEngine {
     this.showBanner("🔥 COMBO FEVER 🔥", "FASTER FIRE • ×2 COINS", "#ffb02e", 1.4);
     sfx.playFeverStart();
     hapticFever();
+    this.trackMission("fever", 1);
   }
 
   private updateCombo(dt: number): void {
@@ -1062,7 +1210,49 @@ export class AstraRushEngine {
 
   private changeSena(delta: number): void {
     this.sena = clamp(Math.round(this.sena + delta), 0, MAX_SENA);
-    if (delta > 0) this.senaPop = 1;
+    if (delta > 0) {
+      this.senaPop = 1;
+      this.senaGain = 1;
+      this.senaLoss = 0;
+    } else if (delta < 0) {
+      // smaller punch for chip damage so a swarm doesn't pin the badge at max scale
+      this.senaPop = Math.max(this.senaPop, delta <= -4 ? 1 : 0.7);
+      this.senaLoss = 1;
+      this.senaGain = 0;
+    }
+  }
+
+  // ── Quick Missions ────────────────────────────────────────
+
+  private trackMission(kind: MissionKind, value: number): void {
+    if (this.phase !== "playing") return;
+    for (const m of this.meta.missions) {
+      if (m.done || m.kind !== kind) continue;
+      if (MISSION_CUMULATIVE[kind]) m.progress += value;
+      else m.progress = Math.max(m.progress, value);
+      if (m.progress >= m.target) this.completeMission(m);
+    }
+  }
+
+  private completeMission(m: Mission): void {
+    m.done = true;
+    m.progress = m.target;
+    this.meta.coins += m.reward;
+    this.meta.missionsDone++;
+    saveMeta(this.meta);
+    this.completedMissions.push(m);
+    const toast: MissionToast = {
+      text: `${MISSION_ICONS[m.kind]} MISSION COMPLETE!`,
+      sub: `${describeMission(m)} • +${m.reward} 🪙`,
+      timer: MISSION_TOAST_DURATION,
+      maxTimer: MISSION_TOAST_DURATION,
+    };
+    if (this.missionToast) this.toastQueue.push(toast);
+    else this.missionToast = toast;
+    this.goldFlash = Math.max(this.goldFlash, 0.5);
+    this.ring(this.playerX, PLAYER_LINE_Z, "#ffe066", 1.0);
+    sfx.playCoin();
+    sfx.playUpgrade();
   }
 
   private triggerDefeat(): void {

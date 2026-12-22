@@ -6,10 +6,14 @@ import { describeUpgrade, getUpgradeCost, getUpgradeLevel, MAX_UPGRADE_LVL } fro
 import { allowExternalShop } from "./target";
 import {
   BOSS_NAMES,
+  describeMission,
+  MISSION_ICONS,
+  missionProgressText,
   SHOP_PRODUCTS,
   SKINS,
   WEAPON_LABELS,
   type MetaProgress,
+  type Mission,
   type ProductId,
   type SkinId,
   type UpgradeKind,
@@ -166,6 +170,21 @@ const CSS = `
 .ar-restore{padding:8px 16px;border-radius:99px;font-size:13px;font-weight:900;color:#ffe066;background:rgba(255,255,255,.06);border:1.5px solid rgba(255,206,90,.6)!important}
 .ar-restore:disabled{opacity:.5}
 .ar-shop-legal{font-size:9.5px;opacity:.55;text-align:center}
+.ar-missions{width:100%;max-width:360px;display:flex;flex-direction:column;gap:4px;pointer-events:none}
+.ar-missions-label{font-size:10px;font-weight:900;letter-spacing:.18em;color:#ffcf7a;text-align:left;padding-left:4px;text-shadow:0 1px 2px #000}
+.ar-mis{position:relative;display:flex;align-items:center;gap:7px;padding:4px 10px 4px 6px;border-radius:99px;overflow:hidden;text-align:left;
+  background:rgba(14,6,30,.8);border:1.5px solid rgba(255,206,90,.45);box-shadow:0 2px 0 rgba(0,0,0,.35);font-size:11px;font-weight:800}
+.ar-mis .fill{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,rgba(255,154,26,.32),rgba(255,224,102,.32));pointer-events:none}
+.ar-mis .ic{position:relative;flex:0 0 auto;width:20px;text-align:center;font-size:13px}
+.ar-mis .ds{position:relative;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 2px #000}
+.ar-mis .pr{position:relative;flex:0 0 auto;color:#ffe7b8;font-weight:900}
+.ar-mis .rw{position:relative;flex:0 0 auto;font-size:10px;font-weight:900;padding:1px 7px;border-radius:99px;background:linear-gradient(180deg,#ffe066,#ff9a1a);color:#3a1800}
+.ar-mis.done{border-color:#4dff9a;box-shadow:0 2px 0 rgba(0,0,0,.35),0 0 12px rgba(77,255,154,.45)}
+.ar-mis.done .fill{background:linear-gradient(90deg,rgba(46,245,138,.35),rgba(77,255,154,.2))}
+.ar-mis.done .pr{color:#4dff9a}
+.ar-mis.done .rw{background:linear-gradient(180deg,#2ef58a,#0fa860);color:#fff}
+.ar-mis.fresh{animation:arMisPop .5s cubic-bezier(.34,1.56,.64,1) both}
+@keyframes arMisPop{from{transform:scale(.6);opacity:0}to{transform:scale(1);opacity:1}}
 @keyframes arGleam{0%,55%{left:-60%}100%{left:130%}}
 @keyframes arPulse{from{transform:scale(1)}to{transform:scale(1.05)}}
 @keyframes arWiggle{0%,100%{transform:rotate(0) scale(1)}10%{transform:rotate(-6deg) scale(1.06)}20%{transform:rotate(6deg) scale(1.06)}30%{transform:rotate(0) scale(1)}}
@@ -224,6 +243,9 @@ export class GameUI {
   private readonly menu: HTMLDivElement;
   private readonly menuInfo: HTMLDivElement;
   private readonly menuCoins: HTMLDivElement;
+  private readonly menuMissions: HTMLDivElement;
+  private readonly victoryMissions: HTMLDivElement;
+  private readonly defeatMissions: HTMLDivElement;
   private readonly cards = new Map<UpgradeKind, CardRefs>();
   private readonly doubleBtn: HTMLButtonElement;
   private readonly skinBtns = new Map<SkinId, SkinRefs>();
@@ -292,6 +314,9 @@ export class GameUI {
     const title = el("div", "ar-title", "ASTRA RUSH");
     const sub = el("div", "ar-sub", "DHARMA SENA • RAM SETU");
     this.menuInfo = el("div", "ar-info");
+    this.menuMissions = el("div", "ar-missions");
+    this.victoryMissions = el("div", "ar-missions");
+    this.defeatMissions = el("div", "ar-missions");
     const spacer = el("div", "ar-spacer");
     this.menuCoins = el("div", "ar-chip ar-coins");
     const cardsWrap = el("div", "ar-cards");
@@ -344,6 +369,7 @@ export class GameUI {
       title,
       sub,
       this.menuInfo,
+      this.menuMissions,
       spacer,
       this.menuCoins,
       skinsWrap,
@@ -408,7 +434,17 @@ export class GameUI {
     next.addEventListener("click", () => h.onNextStage());
     this.tripleBtn = el("button", "ar-ad", LABELS.triple.ad);
     this.tripleBtn.addEventListener("click", () => h.onTripleCoins());
-    this.victory.append(vb, this.victoryTitle, this.victorySub, vLabel, this.victoryReward, this.tripleBtn, next, makeShare(true));
+    this.victory.append(
+      vb,
+      this.victoryTitle,
+      this.victorySub,
+      vLabel,
+      this.victoryReward,
+      this.victoryMissions,
+      this.tripleBtn,
+      next,
+      makeShare(true),
+    );
 
     // ── Defeat
     this.defeat = el("div", "ar-overlay blocking");
@@ -421,7 +457,7 @@ export class GameUI {
     retry.addEventListener("click", () => h.onRetry());
     const toMenu = el("button", "ar-link", "Upgrades & Menu");
     toMenu.addEventListener("click", () => h.onMenu());
-    this.defeat.append(dTitle, this.defeatSub, this.defeatHook, this.reviveBtn, retry, makeShare(false), toMenu);
+    this.defeat.append(dTitle, this.defeatSub, this.defeatHook, this.defeatMissions, this.reviveBtn, retry, makeShare(false), toMenu);
 
     this.root.append(this.hud, this.overdriveBtn, this.menu, this.victory, this.defeat, this.shop);
     host.appendChild(this.root);
@@ -489,6 +525,38 @@ export class GameUI {
       refs.btn.classList.toggle("off", maxed || meta.coins < cost);
     }
     this.refreshSkins(meta);
+    this.renderMissions(this.menuMissions, meta.missions, [], "🎯 QUICK MISSIONS");
+  }
+
+  // ── Quick Missions ────────────────────────────────────────
+
+  /** Victory / Defeat recap: missions completed this run glow green and show their payout. */
+  showRunMissions(meta: MetaProgress, completedThisRun: readonly Mission[]): void {
+    const earned = completedThisRun.reduce((a, m) => a + m.reward, 0);
+    const label = earned > 0 ? `🎯 MISSIONS • +${earned} 🪙 EARNED` : "🎯 QUICK MISSIONS";
+    this.renderMissions(this.victoryMissions, meta.missions, completedThisRun, label);
+    this.renderMissions(this.defeatMissions, meta.missions, completedThisRun, label);
+  }
+
+  private renderMissions(host: HTMLDivElement, missions: readonly Mission[], fresh: readonly Mission[], label: string): void {
+    const rows: HTMLElement[] = [el("div", "ar-missions-label", label)];
+    for (const m of missions) {
+      const row = el("div", "ar-mis");
+      if (m.done) row.classList.add("done");
+      if (fresh.some((f) => f.id === m.id)) row.classList.add("fresh");
+      const fill = el("div", "fill");
+      const ratio = m.done ? 1 : m.kind === "clearStage" ? 0 : Math.min(1, m.progress / Math.max(1, m.target));
+      fill.style.width = `${Math.round(ratio * 100)}%`;
+      const ds = el("div", "ds", describeMission(m));
+      const pr = el("div", "pr", m.done ? "✓ DONE" : missionProgressText(m));
+      const rw = el("div", "rw", m.done ? `+${m.reward} 🪙` : `🪙 ${m.reward}`);
+      row.append(fill, el("div", "ic", MISSION_ICONS[m.kind]), ds, pr, rw);
+      if (m.done) row.title = "New mission on your next run!";
+      rows.push(row);
+    }
+    if (missions.some((m) => m.done)) rows.push(el("div", "ar-hint", "✨ Completed missions refresh on your next run"));
+    host.replaceChildren(...rows);
+    host.style.display = missions.length > 0 ? "flex" : "none";
   }
 
   private refreshSkins(meta: MetaProgress): void {
