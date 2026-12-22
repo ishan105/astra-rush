@@ -1,5 +1,8 @@
 node_modules/
 dist/
+dist-itch/
+dist-crazygames/
+dist-poki/
 android/.gradle/
 android/app/build/
 android/build/

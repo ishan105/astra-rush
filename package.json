@@ -7,8 +7,12 @@
     "dev": "vite --port 5174",
     "typecheck": "tsc --noEmit",
     "build": "vite build",
+    "build:itch": "node scripts/build-target.mjs itch",
+    "build:crazygames": "node scripts/build-target.mjs crazygames",
+    "build:poki": "node scripts/build-target.mjs poki",
+    "build:android": "node scripts/build-target.mjs android",
     "preview": "vite preview --port 5174",
-    "cap:sync": "npm run build && npx cap sync android",
+    "cap:sync": "npm run build:android && npx cap sync android",
     "cap:open": "npx cap open android"
   },
   "devDependencies": {

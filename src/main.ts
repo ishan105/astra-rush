@@ -9,6 +9,7 @@ import { billing } from "./billing";
 import { cgGameplayStart, cgGameplayStop, cgHappytime, isCrazyGamesHosted } from "./crazygames";
 import { AstraRushEngine } from "./engine";
 import { setHapticsMuted } from "./haptics";
+import { pokiGameplayStart, pokiGameplayStop } from "./poki";
 import { Renderer } from "./renderer";
 import { prepareScoreCard, shareScoreCard, type ShareStats } from "./share";
 import {
@@ -22,7 +23,19 @@ import {
   unlockSkin,
 } from "./storage";
 import { BOSS_NAMES, getShopProduct, getSkin, type GamePhase, type ProductId, type SkinId, type UpgradeKind } from "./types";
+import { BUILD_TARGET, allowExternalShop } from "./target";
 import { GameUI } from "./ui";
+
+/** Portal gameplay events (CrazyGames + Poki). Each wrapper is a safe no-op off its portal. */
+function gameplayStart(): void {
+  cgGameplayStart();
+  if (BUILD_TARGET === "poki") pokiGameplayStart();
+}
+
+function gameplayStop(): void {
+  cgGameplayStop();
+  if (BUILD_TARGET === "poki") pokiGameplayStop();
+}
 
 const canvasEl = document.getElementById("game");
 if (!(canvasEl instanceof HTMLCanvasElement)) throw new Error("ASTRA RUSH: #game canvas missing");
@@ -46,13 +59,13 @@ rewardedAds.setAdAudioHooks({
     webAdActive = true;
     sfx.setMuted(true);
     releaseInput();
-    cgGameplayStop();
+    gameplayStop();
   },
   onAdEnd: () => {
     webAdActive = false;
     sfx.setMuted(meta.muted);
     lastT = performance.now();
-    if (engine.phase === "playing") cgGameplayStart();
+    if (engine.phase === "playing") gameplayStart();
   },
 });
 
@@ -102,15 +115,22 @@ async function startRun(doubleSena: boolean): Promise<void> {
   engine.startRun(doubleSena);
   lastPhase = engine.phase;
   ui.hideOverlays();
-  cgGameplayStart();
+  gameplayStart();
 }
 
-/** Leaving a result screen: count the run, maybe show a paced interstitial, then continue. */
+/**
+ * Leaving a result screen: count the run, maybe show a paced interstitial, then continue.
+ * When no interstitial is due, `next()` runs synchronously — instant retry, zero await.
+ */
 async function afterRunEnd(next: () => void): Promise<void> {
   if (adBusy) return;
   if (runEndPending) {
     runEndPending = false;
     rewardedAds.recordRunEnd();
+  }
+  if (!rewardedAds.isInterstitialDue()) {
+    next();
+    return;
   }
   adBusy = true;
   try {
@@ -122,7 +142,7 @@ async function afterRunEnd(next: () => void): Promise<void> {
 }
 
 function goToMenu(): void {
-  cgGameplayStop();
+  gameplayStop();
   bankRunCoins();
   engine.toMenu();
   lastPhase = engine.phase;
@@ -233,7 +253,7 @@ function setShopBusy(busy: boolean): void {
 }
 
 function openShop(): void {
-  if (adBusy || engine.phase !== "menu" || isCrazyGamesHosted()) return;
+  if (adBusy || engine.phase !== "menu" || !allowExternalShop() || isCrazyGamesHosted()) return;
   sfx.unlockAudio();
   ui.showShop(meta, billing.getPrices());
   void billing.fetchLocalizedPrices().then((prices) => {
@@ -312,7 +332,7 @@ async function restoreAll(silent: boolean): Promise<void> {
 }
 
 function onVictory(): void {
-  cgGameplayStop();
+  gameplayStop();
   cgHappytime();
   const cleared = engine.stage;
   const bossName = bossNameFor(cleared);
@@ -329,7 +349,7 @@ function onVictory(): void {
 }
 
 function onDefeat(): void {
-  cgGameplayStop();
+  gameplayStop();
   bankRunCoins();
   runEndPending = true;
   ui.showDefeat(engine.stage, engine.progress, !engine.reviveUsed, engine.getActiveBossStatus());
@@ -381,7 +401,7 @@ const ui = new GameUI(host, canvas, {
       runEndPending = false;
       lastPhase = engine.phase;
       ui.hideOverlays();
-      cgGameplayStart();
+      gameplayStart();
     });
   },
   onRetry: () => {
@@ -424,17 +444,14 @@ ui.setMuted(meta.muted);
 ui.setPro(meta.noAds);
 ui.showMenu(meta);
 
-// Native: AdMob UMP + init. Web: CrazyGames SDK init.
-// CrazyGames forbids external IAP, so on web the 🛒 SHOP stays hidden until we know
-// we're NOT hosted on crazygames.com (it reappears on localhost / itch.io).
-if (Capacitor.isNativePlatform()) {
-  void rewardedAds.init();
-} else {
-  ui.setShopAvailable(false);
-  void rewardedAds.init().then(() => {
-    ui.setShopAvailable(!isCrazyGamesHosted());
-  });
-}
+// Native: AdMob UMP + init. Web: portal SDK init (CrazyGames / Poki per VITE_TARGET).
+// 🛒 SHOP visibility is decided at build time (allowExternalShop) — portal builds never
+// render it, so there is no delay or flicker. Safety net: a dev build that ends up on
+// crazygames.com still hides it once the SDK reports the hosted environment.
+ui.setShopAvailable(allowExternalShop());
+void rewardedAds.init().then(() => {
+  if (!Capacitor.isNativePlatform() && isCrazyGamesHosted()) ui.setShopAvailable(false);
+});
 
 // Keep entitlements in sync with Google Play on every native launch (silent).
 if (billing.isNative) {

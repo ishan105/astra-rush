@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────
 import type { AstraRushEngine, BossStatus } from "./engine";
 import { describeUpgrade, getUpgradeCost, getUpgradeLevel, MAX_UPGRADE_LVL } from "./storage";
+import { allowExternalShop } from "./target";
 import {
   BOSS_NAMES,
   SHOP_PRODUCTS,
@@ -334,6 +335,8 @@ export class GameUI {
     this.shopBtn = el("button", "ar-shop-btn", "🛒 SHOP");
     this.shopBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.shopBtn.addEventListener("click", () => h.onOpenShop());
+    // Portal builds (CrazyGames / Poki) forbid external IAP: hidden from the very first frame.
+    if (!allowExternalShop()) this.shopBtn.style.display = "none";
     this.menuPro = el("div", "ar-chip ar-pro ar-menu-pro", "👑 PRO");
     this.menu.append(
       this.shopBtn,
@@ -569,8 +572,9 @@ export class GameUI {
 
   /** Hide the 🛒 SHOP entry point where external IAP is not allowed (CrazyGames). */
   setShopAvailable(available: boolean): void {
-    this.shopBtn.style.display = available ? "" : "none";
-    if (!available) this.hideShop();
+    const show = available && allowExternalShop();
+    this.shopBtn.style.display = show ? "" : "none";
+    if (!show) this.hideShop();
   }
 
   get isShopOpen(): boolean {

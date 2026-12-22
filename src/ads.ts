@@ -1,10 +1,19 @@
 // Rewarded-ad service:
 // - On native Android/iOS (Capacitor): uses @capacitor-community/admob with official Google Test Ad Unit IDs.
 // - On CrazyGames (web portal): uses CrazyGames SDK v3 midgame / rewarded video ads.
-// - On plain Web (localhost / itch.io): shows a clean 1.2s simulated rewarded-ad modal for testing.
+// - On Poki (VITE_TARGET=poki): uses PokiSDK rewardedBreak / commercialBreak.
+// - On dev / itch.io only: shows a clean 1.2s simulated rewarded-ad modal; itch also gets the
+//   "Remove Ads — support on itch.io" intermission. Portal builds NEVER show either: if the
+//   portal SDK is missing/adblocked, ads simply resolve false.
 import { Capacitor } from "@capacitor/core";
 import { AdMob, AdmobConsentStatus, RewardAdPluginEvents, type AdOptions } from "@capacitor-community/admob";
 import { cgRequestAd, initCrazyGames, isCrazyGamesEnv } from "./crazygames";
+import { initPoki, isPokiEnv, pokiRequestAd } from "./poki";
+import { BUILD_TARGET, allowItchUpsell, allowWebMockAds } from "./target";
+
+/** CrazyGames SDK is only consulted on crazygames builds (and dev for local testing). */
+const USE_CRAZYGAMES = BUILD_TARGET === "crazygames" || BUILD_TARGET === "dev";
+const USE_POKI = BUILD_TARGET === "poki";
 
 /** Called around web-portal video ads so the game can mute audio and pause its loop. */
 export interface AdAudioHooks {
@@ -95,8 +104,9 @@ export class RewardedAdService {
   /** Warm up consent + SDK at app start. Native: AdMob UMP + init. Web: CrazyGames SDK. Never throws. */
   async init(): Promise<void> {
     if (!Capacitor.isNativePlatform()) {
-      // Always init on web (even with noAds) — gameplayStart/Stop & happytime still need the SDK.
-      await initCrazyGames();
+      // Always init the portal SDK (even with noAds) — gameplayStart/Stop & happytime still need it.
+      if (USE_POKI) await initPoki();
+      else if (USE_CRAZYGAMES) await initCrazyGames();
       return;
     }
     if (this.noAds) return;
@@ -110,6 +120,28 @@ export class RewardedAdService {
       onStart: () => this.audioHooks.onAdStart?.(),
       onEnd: () => this.audioHooks.onAdEnd?.(),
     });
+  }
+
+  private showPokiAd(type: "commercial" | "rewarded"): Promise<boolean> {
+    return pokiRequestAd(type, {
+      onStart: () => this.audioHooks.onAdStart?.(),
+      onEnd: () => this.audioHooks.onAdEnd?.(),
+    });
+  }
+
+  /** Real web-portal ad (Poki / CrazyGames) if available; null when no portal SDK is active. */
+  private async showPortalAd(kind: "interstitial" | "rewarded"): Promise<boolean | null> {
+    if (USE_POKI) {
+      await initPoki();
+      if (isPokiEnv()) return this.showPokiAd(kind === "rewarded" ? "rewarded" : "commercial");
+      return null;
+    }
+    if (USE_CRAZYGAMES) {
+      // Make sure the async CrazyGames script had its chance before deciding.
+      await initCrazyGames();
+      if (isCrazyGamesEnv()) return this.showCrazyGamesAd(kind === "rewarded" ? "rewarded" : "midgame");
+    }
+    return null;
   }
 
   private ensureNativeInit(): Promise<void> {
@@ -140,11 +172,10 @@ export class RewardedAdService {
       if (Capacitor.isNativePlatform()) {
         return await this.showNativeRewarded();
       }
-      // Make sure the async CrazyGames script had its chance before falling back to the mock.
-      await initCrazyGames();
-      if (isCrazyGamesEnv()) {
-        return await this.showCrazyGamesAd("rewarded");
-      }
+      const portal = await this.showPortalAd("rewarded");
+      if (portal !== null) return portal;
+      // Portal builds: SDK missing / adblocked → no reward, never a mock.
+      if (!allowWebMockAds()) return false;
       return await this.showWebMock(label);
     } finally {
       this.lastRewardedAt = Date.now();
@@ -157,27 +188,46 @@ export class RewardedAdService {
     this.runsFinished++;
   }
 
-  /** Shows a paced interstitial if eligible. Resolves true only if one was shown. */
-  async maybeShowInterstitial(): Promise<boolean> {
+  /** True when an interstitial source exists right now on this platform/target. */
+  private hasInterstitialSource(): boolean {
+    if (Capacitor.isNativePlatform()) return true;
+    if (USE_POKI) return isPokiEnv();
+    if (USE_CRAZYGAMES && isCrazyGamesEnv()) return true;
+    return allowItchUpsell();
+  }
+
+  /**
+   * Synchronous pacing check: true only if maybeShowInterstitial() would actually try to show one.
+   * Lets callers continue instantly (no await) when no ad is due.
+   */
+  isInterstitialDue(): boolean {
     if (this.noAds || this.busy) return false;
-    const native = Capacitor.isNativePlatform();
-    const cg = !native && isCrazyGamesEnv();
     const n = this.runsFinished;
     if (n < INTERSTITIAL_EVERY_N_RUNS || n % INTERSTITIAL_EVERY_N_RUNS !== 0) return false;
     if (n === this.lastInterstitialRun) return false;
     const now = Date.now();
     if (now - this.lastInterstitialAt < INTERSTITIAL_MIN_GAP_MS) return false;
     if (now - this.lastRewardedAt < REWARDED_TO_INTERSTITIAL_GAP_MS) return false;
+    return this.hasInterstitialSource();
+  }
+
+  /** Shows a paced interstitial if eligible. Resolves true only if one was shown. */
+  async maybeShowInterstitial(): Promise<boolean> {
+    if (!this.isInterstitialDue()) return false;
+    const native = Capacitor.isNativePlatform();
+    const n = this.runsFinished;
 
     this.busy = true;
     this.lastInterstitialRun = n;
     try {
-      if (cg) {
-        const shown = await this.showCrazyGamesAd("midgame");
-        if (shown) this.lastInterstitialAt = Date.now();
-        return shown;
-      }
       if (!native) {
+        const portal = await this.showPortalAd("interstitial");
+        if (portal !== null) {
+          if (portal) this.lastInterstitialAt = Date.now();
+          return portal;
+        }
+        // itch.io only. Portal builds with SDK missing / adblocked → silently no ad.
+        if (!allowItchUpsell()) return false;
         await this.showWebProIntermission();
         this.lastInterstitialAt = Date.now();
         return true;
