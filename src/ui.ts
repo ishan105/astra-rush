@@ -3,9 +3,19 @@
 // ─────────────────────────────────────────────────────────────
 import type { AstraRushEngine, BossStatus } from "./engine";
 import { describeUpgrade, getUpgradeCost, getUpgradeLevel, MAX_UPGRADE_LVL } from "./storage";
-import { BOSS_NAMES, SKINS, WEAPON_LABELS, type MetaProgress, type SkinId, type UpgradeKind } from "./types";
+import {
+  BOSS_NAMES,
+  SHOP_PRODUCTS,
+  SKINS,
+  WEAPON_LABELS,
+  type MetaProgress,
+  type ProductId,
+  type SkinId,
+  type UpgradeKind,
+} from "./types";
 
 export type ShareButtonState = "idle" | "busy" | "shared" | "downloaded" | "error";
+export type ShopStatusKind = "info" | "ok" | "warn" | "error";
 
 export interface UIHandlers {
   onPlay(doubleSena: boolean): void;
@@ -20,7 +30,18 @@ export interface UIHandlers {
   onMenu(): void;
   onToggleSound(): void;
   onOverdrive(): void;
+  onOpenShop(): void;
+  onCloseShop(): void;
+  onBuy(id: ProductId): void;
+  onRestore(): void;
 }
+
+const LABELS = {
+  double: { ad: "🎬 AD: ×2 START SENA", pro: "👑 PRO: ×2 START SENA" },
+  overdrive: { ad: "⚡ AD: CHAKRA STORM", pro: "⚡ CHAKRA STORM" },
+  revive: { ad: "🎬 AD: SANJEEVANI REVIVE", pro: "👑 SANJEEVANI REVIVE" },
+  triple: { ad: "🎬 AD: ×3 COINS", pro: "👑 ×3 COINS" },
+} as const;
 
 const CSS = `
 .ar-root{position:absolute;pointer-events:none;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff7e6;z-index:5}
@@ -102,6 +123,49 @@ const CSS = `
   text-shadow:0 2px 0 #3a0010;box-shadow:0 0 18px rgba(255,90,60,.35);animation:arPulse .6s ease-in-out infinite alternate}
 .ar-hook b{color:#ffd34d}
 .ar-burst{font-size:64px;animation:arSpin 4s linear infinite;filter:drop-shadow(0 0 20px rgba(255,210,80,.9))}
+.ar-pro{display:none;font-size:11px;letter-spacing:.08em;color:#3a1800;background:linear-gradient(180deg,#fff1a8,#ffcc33 55%,#e08a10);border-color:#fff;
+  box-shadow:0 3px 0 #8a4a00,0 0 12px rgba(255,200,60,.7)}
+.ar-shop-btn{position:absolute;top:calc(env(safe-area-inset-top,0px) + 12px);right:12px;padding:9px 14px;border-radius:14px;font-size:14px;font-weight:900;letter-spacing:.06em;
+  color:#3a1800;background:linear-gradient(180deg,#fff6c2 0%,#ffd34d 45%,#e08a10 100%);border:2px solid #fff!important;
+  box-shadow:0 4px 0 #8a4a00,0 0 18px rgba(255,200,60,.75);overflow:hidden}
+.ar-shop-btn::after{content:"";position:absolute;top:0;bottom:0;left:-60%;width:40%;transform:skewX(-20deg);
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.85),transparent);animation:arGleam 2.6s ease-in-out infinite}
+.ar-shop-btn:active{transform:translateY(3px);box-shadow:0 1px 0 #8a4a00}
+.ar-menu-pro{position:absolute;top:calc(env(safe-area-inset-top,0px) + 14px);left:12px;display:none}
+.ar-shop{position:absolute;inset:0;display:none;align-items:center;justify-content:center;padding:14px;pointer-events:auto;z-index:20;
+  background:rgba(5,2,14,.86);animation:arFade .16s ease-out}
+.ar-shop.show{display:flex}
+.ar-shop-panel{position:relative;width:100%;max-width:420px;max-height:100%;display:flex;flex-direction:column;border-radius:22px;
+  background:linear-gradient(170deg,#3a1d06 0%,#1f0c2e 38%,#12061f 100%);border:2px solid #ffcc33;box-shadow:0 0 34px rgba(255,190,50,.35),inset 0 0 24px rgba(255,200,90,.1)}
+.ar-shop-head{display:flex;align-items:center;justify-content:center;padding:14px 44px 8px;position:relative}
+.ar-shop-title{font-size:22px;font-weight:900;letter-spacing:.08em;background:linear-gradient(180deg,#fffbe0,#ffe066 45%,#ff9a1a);
+  -webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 2px 0 #4a1a00)}
+.ar-shop-close{position:absolute;right:10px;top:10px;width:32px;height:32px;border-radius:50%;font-size:16px;font-weight:900;color:#ffe066;
+  background:rgba(255,255,255,.08);border:1.5px solid rgba(255,206,90,.6)!important}
+.ar-shop-sub{font-size:11px;font-weight:800;letter-spacing:.14em;color:#ffcf7a;text-align:center;padding:0 12px 8px}
+.ar-shop-list{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:6px 12px;display:flex;flex-direction:column;gap:10px}
+.ar-iap{position:relative;display:flex;align-items:center;gap:10px;padding:12px 10px;border-radius:16px;text-align:left;overflow:hidden;
+  background:linear-gradient(180deg,rgba(70,30,100,.85),rgba(28,10,46,.92));border:1.5px solid rgba(255,206,90,.55)}
+.ar-iap.best{border-color:#ffe066;box-shadow:0 0 16px rgba(255,210,80,.45)}
+.ar-iap .ic{flex:0 0 auto;width:48px;height:48px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:28px;
+  background:radial-gradient(circle,rgba(255,210,90,.28),rgba(255,210,90,0) 70%)}
+.ar-iap .tx{flex:1;min-width:0}
+.ar-iap .nm{font-size:14px;font-weight:900;letter-spacing:.04em;color:#ffe066}
+.ar-iap .ds{font-size:11px;font-weight:700;opacity:.85;line-height:1.3;margin-top:2px}
+.ar-iap .buy{flex:0 0 auto;min-width:74px;padding:9px 10px;border-radius:12px;font-size:14px;font-weight:900;color:#fff;
+  background:linear-gradient(180deg,#2ef58a,#0fa860);border:2px solid #c9ffe2!important;box-shadow:0 4px 0 #075a32}
+.ar-iap .buy:active{transform:translateY(3px);box-shadow:0 1px 0 #075a32}
+.ar-iap .buy:disabled{opacity:.55}
+.ar-iap.owned .buy{background:rgba(255,255,255,.1);color:#4dff9a;border-color:#4dff9a!important;box-shadow:none;opacity:1}
+.ar-iap .rib{position:absolute;top:9px;right:-30px;transform:rotate(35deg);width:110px;text-align:center;font-size:8.5px;font-weight:900;letter-spacing:.08em;
+  color:#3a1800;background:linear-gradient(90deg,#ffe066,#ff9a1a);padding:2px 0;box-shadow:0 2px 4px rgba(0,0,0,.4)}
+.ar-shop-foot{padding:8px 12px 14px;display:flex;flex-direction:column;align-items:center;gap:6px}
+.ar-shop-status{min-height:16px;font-size:12px;font-weight:800;text-align:center;color:#ffcf7a}
+.ar-shop-status.ok{color:#4dff9a}.ar-shop-status.warn{color:#ffd34d}.ar-shop-status.error{color:#ff7a8c}
+.ar-restore{padding:8px 16px;border-radius:99px;font-size:13px;font-weight:900;color:#ffe066;background:rgba(255,255,255,.06);border:1.5px solid rgba(255,206,90,.6)!important}
+.ar-restore:disabled{opacity:.5}
+.ar-shop-legal{font-size:9.5px;opacity:.55;text-align:center}
+@keyframes arGleam{0%,55%{left:-60%}100%{left:130%}}
 @keyframes arPulse{from{transform:scale(1)}to{transform:scale(1.05)}}
 @keyframes arWiggle{0%,100%{transform:rotate(0) scale(1)}10%{transform:rotate(-6deg) scale(1.06)}20%{transform:rotate(6deg) scale(1.06)}30%{transform:rotate(0) scale(1)}}
 @keyframes arFade{from{opacity:0}to{opacity:1}}
@@ -128,6 +192,12 @@ interface CardRefs {
   lv: HTMLElement;
   val: HTMLElement;
   cost: HTMLElement;
+}
+
+interface IapRefs {
+  card: HTMLDivElement;
+  buy: HTMLButtonElement;
+  consumable: boolean;
 }
 
 const UPGRADES: readonly { kind: UpgradeKind; icon: string; name: string }[] = [
@@ -170,6 +240,16 @@ export class GameUI {
   private readonly defeatHook: HTMLDivElement;
   private readonly reviveBtn: HTMLButtonElement;
 
+  private readonly proChip: HTMLDivElement;
+  private readonly menuPro: HTMLDivElement;
+  private readonly shop: HTMLDivElement;
+  private readonly shopStatus: HTMLDivElement;
+  private readonly restoreBtn: HTMLButtonElement;
+  private readonly iapRefs = new Map<ProductId, IapRefs>();
+  private pro = false;
+  private tripleClaimed = false;
+  private shopBusy = false;
+
   private last: Record<string, string> = {};
 
   constructor(host: HTMLElement, canvas: HTMLCanvasElement, h: UIHandlers) {
@@ -196,11 +276,12 @@ export class GameUI {
     this.coinsEl = el("div", "ar-chip ar-coins");
     this.soundBtn = el("button", "ar-sound");
     this.soundBtn.addEventListener("click", () => h.onToggleSound());
-    row.append(this.stageEl, this.progress, this.coinsEl, this.soundBtn);
+    this.proChip = el("div", "ar-chip ar-pro", "👑 PRO");
+    row.append(this.stageEl, this.proChip, this.progress, this.coinsEl, this.soundBtn);
     this.weaponEl = el("div", "ar-chip ar-weapon");
     this.hud.append(row, this.weaponEl);
 
-    this.overdriveBtn = el("button", "ar-overdrive", "⚡ AD: CHAKRA STORM");
+    this.overdriveBtn = el("button", "ar-overdrive", LABELS.overdrive.ad);
     this.overdriveBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.overdriveBtn.addEventListener("click", () => h.onOverdrive());
 
@@ -245,11 +326,64 @@ export class GameUI {
     const play = el("button", "ar-big", "SWIPE TO PLAY");
     play.addEventListener("pointerdown", (e) => e.stopPropagation());
     play.addEventListener("click", () => h.onPlay(false));
-    this.doubleBtn = el("button", "ar-ad", "🎬 AD: ×2 START SENA");
+    this.doubleBtn = el("button", "ar-ad", LABELS.double.ad);
     this.doubleBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.doubleBtn.addEventListener("click", () => h.onPlay(true));
     const hint = el("div", "ar-hint", "Drag / ← → to steer • Shoot gates to power them up");
-    this.menu.append(title, sub, this.menuInfo, spacer, this.menuCoins, skinsWrap, cardsWrap, play, this.doubleBtn, hint);
+    const shopBtn = el("button", "ar-shop-btn", "🛒 SHOP");
+    shopBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    shopBtn.addEventListener("click", () => h.onOpenShop());
+    this.menuPro = el("div", "ar-chip ar-pro ar-menu-pro", "👑 PRO");
+    this.menu.append(
+      shopBtn,
+      this.menuPro,
+      title,
+      sub,
+      this.menuInfo,
+      spacer,
+      this.menuCoins,
+      skinsWrap,
+      cardsWrap,
+      play,
+      this.doubleBtn,
+      hint,
+    );
+
+    // ── Shop modal
+    this.shop = el("div", "ar-shop");
+    const panel = el("div", "ar-shop-panel");
+    const head = el("div", "ar-shop-head");
+    const shopTitle = el("div", "ar-shop-title", "🛕 DIVINE SHOP");
+    const close = el("button", "ar-shop-close", "✕");
+    close.setAttribute("aria-label", "Close shop");
+    close.addEventListener("click", () => h.onCloseShop());
+    head.append(shopTitle, close);
+    const shopSub = el("div", "ar-shop-sub", "BLESSINGS FOR THE DHARMA SENA");
+    const list = el("div", "ar-shop-list");
+    for (const p of SHOP_PRODUCTS) {
+      const card = el("div", p.badge ? "ar-iap best" : "ar-iap");
+      const ic = el("div", "ic", p.icon);
+      const tx = el("div", "tx");
+      tx.append(el("div", "nm", p.title), el("div", "ds", p.description));
+      const buy = el("button", "buy", p.fallbackPrice);
+      buy.addEventListener("click", () => h.onBuy(p.id));
+      card.append(ic, tx, buy);
+      if (p.badge) card.appendChild(el("div", "rib", p.badge));
+      list.appendChild(card);
+      this.iapRefs.set(p.id, { card, buy, consumable: p.consumable });
+    }
+    const foot = el("div", "ar-shop-foot");
+    this.shopStatus = el("div", "ar-shop-status");
+    this.restoreBtn = el("button", "ar-restore", "🔄 Restore Purchases");
+    this.restoreBtn.addEventListener("click", () => h.onRestore());
+    const legal = el("div", "ar-shop-legal", "Payments processed securely by Google Play.");
+    foot.append(this.shopStatus, this.restoreBtn, legal);
+    panel.append(head, shopSub, list, foot);
+    this.shop.appendChild(panel);
+    this.shop.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.shop.addEventListener("click", (e) => {
+      if (e.target === this.shop) h.onCloseShop();
+    });
 
     const makeShare = (victory: boolean): HTMLButtonElement => {
       const b = el("button", "ar-share", SHARE_LABEL);
@@ -268,7 +402,7 @@ export class GameUI {
     this.victoryReward = el("div", "ar-reward");
     const next = el("button", "ar-big", "NEXT STAGE ▶");
     next.addEventListener("click", () => h.onNextStage());
-    this.tripleBtn = el("button", "ar-ad", "🎬 AD: ×3 COINS");
+    this.tripleBtn = el("button", "ar-ad", LABELS.triple.ad);
     this.tripleBtn.addEventListener("click", () => h.onTripleCoins());
     this.victory.append(vb, this.victoryTitle, this.victorySub, vLabel, this.victoryReward, this.tripleBtn, next, makeShare(true));
 
@@ -277,7 +411,7 @@ export class GameUI {
     const dTitle = el("div", "ar-h1 red", "SENA FALLEN");
     this.defeatSub = el("div", "ar-info");
     this.defeatHook = el("div", "ar-hook");
-    this.reviveBtn = el("button", "ar-ad purple", "🎬 AD: SANJEEVANI REVIVE");
+    this.reviveBtn = el("button", "ar-ad purple", LABELS.revive.ad);
     this.reviveBtn.addEventListener("click", () => h.onRevive());
     const retry = el("button", "ar-big", "↻ RETRY");
     retry.addEventListener("click", () => h.onRetry());
@@ -285,7 +419,7 @@ export class GameUI {
     toMenu.addEventListener("click", () => h.onMenu());
     this.defeat.append(dTitle, this.defeatSub, this.defeatHook, this.reviveBtn, retry, makeShare(false), toMenu);
 
-    this.root.append(this.hud, this.overdriveBtn, this.menu, this.victory, this.defeat);
+    this.root.append(this.hud, this.overdriveBtn, this.menu, this.victory, this.defeat, this.shop);
     host.appendChild(this.root);
 
     const relayout = (): void => this.layout();
@@ -368,7 +502,7 @@ export class GameUI {
       b.classList.toggle("poor", !unlocked && !viaAd && !affordable);
       if (active) refs.st.textContent = "✓ ON";
       else if (unlocked) refs.st.textContent = "SELECT";
-      else if (viaAd) refs.st.textContent = "🎬 AD";
+      else if (viaAd) refs.st.textContent = this.pro ? "👑 FREE" : "🎬 AD";
       else refs.st.textContent = `🪙 ${sk.unlockCoins}`;
     }
   }
@@ -401,7 +535,8 @@ export class GameUI {
     this.victorySub.innerHTML = `<b>${bossName.toUpperCase()}</b> has fallen. Dharma prevails!`;
     this.victoryReward.textContent = `🪙 ${coins}`;
     this.tripleBtn.disabled = false;
-    this.tripleBtn.textContent = "🎬 AD: ×3 COINS";
+    this.tripleClaimed = false;
+    this.tripleBtn.textContent = this.pro ? LABELS.triple.pro : LABELS.triple.ad;
     this.setShareState("idle");
     this.victory.classList.add("show");
   }
@@ -409,9 +544,60 @@ export class GameUI {
   setVictoryCoins(coins: number, tripled: boolean): void {
     this.victoryReward.textContent = `🪙 ${coins}`;
     if (tripled) {
+      this.tripleClaimed = true;
       this.tripleBtn.disabled = true;
       this.tripleBtn.textContent = "✓ ×3 CLAIMED";
     }
+  }
+
+  // ── PRO / Remove Ads ──────────────────────────────────────
+
+  /** Swaps ad-button labels to instant PRO rewards and shows the 👑 PRO badges. */
+  setPro(pro: boolean): void {
+    this.pro = pro;
+    const pick = (l: { ad: string; pro: string }): string => (pro ? l.pro : l.ad);
+    this.doubleBtn.textContent = pick(LABELS.double);
+    this.overdriveBtn.textContent = pick(LABELS.overdrive);
+    this.reviveBtn.textContent = pick(LABELS.revive);
+    if (!this.tripleClaimed) this.tripleBtn.textContent = pick(LABELS.triple);
+    this.proChip.style.display = pro ? "block" : "none";
+    this.menuPro.style.display = pro ? "block" : "none";
+  }
+
+  // ── Shop ──────────────────────────────────────────────────
+
+  get isShopOpen(): boolean {
+    return this.shop.classList.contains("show");
+  }
+
+  showShop(meta: MetaProgress, prices: Record<ProductId, string>): void {
+    this.setShopStatus("", "info");
+    this.refreshShop(meta, prices);
+    this.shop.classList.add("show");
+  }
+
+  hideShop(): void {
+    this.shop.classList.remove("show");
+  }
+
+  refreshShop(meta: MetaProgress, prices: Record<ProductId, string>): void {
+    for (const [id, refs] of this.iapRefs) {
+      const owned = !refs.consumable && meta.ownedProducts.includes(id);
+      refs.card.classList.toggle("owned", owned);
+      refs.buy.textContent = owned ? "OWNED ✓" : prices[id];
+      refs.buy.disabled = owned || this.shopBusy;
+    }
+  }
+
+  setShopBusy(busy: boolean, meta: MetaProgress, prices: Record<ProductId, string>): void {
+    this.shopBusy = busy;
+    this.restoreBtn.disabled = busy;
+    this.refreshShop(meta, prices);
+  }
+
+  setShopStatus(text: string, kind: ShopStatusKind): void {
+    this.shopStatus.textContent = text;
+    this.shopStatus.className = `ar-shop-status ${kind}`;
   }
 
   showDefeat(stage: number, progress: number, canRevive: boolean, bossStatus?: BossStatus | null): void {

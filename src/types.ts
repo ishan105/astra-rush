@@ -193,6 +193,79 @@ export function getSkin(id: SkinId): SkinDef {
   return s;
 }
 
+// ── In-App Purchases (Google Play Billing) ─────────────────
+
+export type ProductId = "astra_rush_no_ads" | "astra_rush_starter_pack" | "astra_rush_trishul_bundle" | "astra_rush_coins_1500";
+
+export interface ShopProductDef {
+  id: ProductId;
+  title: string;
+  icon: string;
+  description: string;
+  benefits: readonly string[];
+  /** INR price shown on web / when the store is unreachable */
+  fallbackPrice: string;
+  /** consumables can be bought repeatedly (Play consumes the token) */
+  consumable: boolean;
+  badge?: string;
+}
+
+export const SHOP_PRODUCTS: readonly ShopProductDef[] = [
+  {
+    id: "astra_rush_no_ads",
+    title: "REMOVE ADS + PRO",
+    icon: "👑",
+    description: "Zero interstitials forever + instant ad-free rewards and a golden PRO crown!",
+    benefits: [
+      "Permanently disables all interstitial ads",
+      "Instant rewards: ×2 Sena, Chakra Storm, Revive, ×3 Coins",
+      "Golden 👑 PRO crown badge",
+    ],
+    fallbackPrice: "₹149",
+    consumable: false,
+  },
+  {
+    id: "astra_rush_starter_pack",
+    title: "DIVINE STARTER PACK",
+    icon: "🔱",
+    description: "Hanuman & Arjuna skins + 1,000 Gold Coins + permanent +2 Starting Sena!",
+    benefits: ["Unlocks HANUMAN 🔱 & ARJUNA 🏹 skins", "+1,000 Gold Coins", "Permanent +2 Starting Sena"],
+    fallbackPrice: "₹99",
+    consumable: false,
+    badge: "BEST VALUE",
+  },
+  {
+    id: "astra_rush_trishul_bundle",
+    title: "SHIVA RUDRA BUNDLE",
+    icon: "🌙",
+    description: "Unlocks the Shiva Rudra skin + 2,500 Gold Coins!",
+    benefits: ["Unlocks SHIVA RUDRA 🌙 skin", "+2,500 Gold Coins"],
+    fallbackPrice: "₹199",
+    consumable: false,
+  },
+  {
+    id: "astra_rush_coins_1500",
+    title: "1,500 GOLD COINS",
+    icon: "🪙",
+    description: "Instant +1,500 Gold Coins (repeatable)!",
+    benefits: ["+1,500 Gold Coins instantly", "Buy as many times as you like"],
+    fallbackPrice: "₹79",
+    consumable: true,
+  },
+];
+
+export const PRODUCT_IDS: readonly ProductId[] = SHOP_PRODUCTS.map((p) => p.id);
+
+export function isProductId(v: unknown): v is ProductId {
+  return typeof v === "string" && (PRODUCT_IDS as readonly string[]).includes(v);
+}
+
+export function getShopProduct(id: ProductId): ShopProductDef {
+  const p = SHOP_PRODUCTS.find((k) => k.id === id);
+  if (!p) throw new Error(`Unknown product ${id}`);
+  return p;
+}
+
 export interface MetaProgress {
   coins: number;
   stage: number;
@@ -203,6 +276,12 @@ export interface MetaProgress {
   muted: boolean;
   selectedSkin: SkinId;
   unlockedSkins: SkinId[];
+  /** Remove Ads + PRO entitlement */
+  noAds: boolean;
+  /** owned non-consumable IAPs */
+  ownedProducts: ProductId[];
+  /** permanent starting-Sena bonus from IAPs (+2 from Starter Pack) */
+  bonusStartSena: number;
 }
 
 export interface WeaponLabel {

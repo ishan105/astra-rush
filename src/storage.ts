@@ -1,4 +1,13 @@
-import { getSkin, isSkinId, type MetaProgress, type SkinId, type UpgradeKind } from "./types";
+import {
+  getShopProduct,
+  getSkin,
+  isProductId,
+  isSkinId,
+  type MetaProgress,
+  type ProductId,
+  type SkinId,
+  type UpgradeKind,
+} from "./types";
 
 const STORAGE_KEY = "astra_rush_meta_v1";
 
@@ -15,7 +24,21 @@ export function defaultMeta(): MetaProgress {
     muted: false,
     selectedSkin: "vanara",
     unlockedSkins: ["vanara"],
+    noAds: false,
+    ownedProducts: [],
+    bonusStartSena: 0,
   };
+}
+
+/** Only non-consumables are ever persisted as "owned". */
+function parseOwned(v: unknown): ProductId[] {
+  const out: ProductId[] = [];
+  if (Array.isArray(v)) {
+    for (const item of v) {
+      if (isProductId(item) && !getShopProduct(item).consumable && !out.includes(item)) out.push(item);
+    }
+  }
+  return out;
 }
 
 function parseUnlocked(v: unknown): SkinId[] {
@@ -44,7 +67,14 @@ export function loadMeta(): MetaProgress {
     const unlockedSkins = parseUnlocked(o["unlockedSkins"]);
     const sel = o["selectedSkin"];
     const selectedSkin: SkinId = isSkinId(sel) && unlockedSkins.includes(sel) ? sel : "vanara";
+    const ownedProducts = parseOwned(o["ownedProducts"]);
+    let bonusStartSena = num(o["bonusStartSena"], 0, 0, 99);
+    // self-heal: an owned Starter Pack always carries its +2 bonus
+    if (ownedProducts.includes("astra_rush_starter_pack")) bonusStartSena = Math.max(bonusStartSena, 2);
     return {
+      noAds: o["noAds"] === true || ownedProducts.includes("astra_rush_no_ads"),
+      ownedProducts,
+      bonusStartSena,
       selectedSkin,
       unlockedSkins,
       coins: num(o["coins"], d.coins, 0, 1e12),
@@ -148,7 +178,60 @@ export function tryPurchaseSkin(meta: MetaProgress, id: SkinId): boolean {
 // ── Stat calculators ────────────────────────────────────────
 
 export function getStartingSena(meta: MetaProgress): number {
-  return 5 + meta.startSenaLvl * 3;
+  return 5 + meta.startSenaLvl * 3 + meta.bonusStartSena;
+}
+
+// ── IAP entitlements ────────────────────────────────────────
+
+export function isProductOwned(meta: MetaProgress, id: ProductId): boolean {
+  return meta.ownedProducts.includes(id);
+}
+
+function grantSkin(meta: MetaProgress, id: SkinId): void {
+  if (!meta.unlockedSkins.includes(id)) meta.unlockedSkins.push(id);
+}
+
+/**
+ * Grants the content of a purchased product and persists it.
+ * Non-consumables are idempotent (Restore never double-grants coins);
+ * the consumable coin pack grants every time.
+ * Returns true if anything new was granted.
+ */
+export function applyProductEntitlement(meta: MetaProgress, id: ProductId): boolean {
+  const product = getShopProduct(id);
+  if (product.consumable) {
+    if (id === "astra_rush_coins_1500") meta.coins += 1500;
+    saveMeta(meta);
+    return true;
+  }
+  if (meta.ownedProducts.includes(id)) {
+    // already granted — only re-assert flags (cheap self-heal, no coins)
+    if (id === "astra_rush_no_ads" && !meta.noAds) {
+      meta.noAds = true;
+      saveMeta(meta);
+    }
+    return false;
+  }
+  meta.ownedProducts.push(id);
+  switch (id) {
+    case "astra_rush_no_ads":
+      meta.noAds = true;
+      break;
+    case "astra_rush_starter_pack":
+      grantSkin(meta, "hanuman");
+      grantSkin(meta, "arjuna");
+      meta.coins += 1000;
+      meta.bonusStartSena += 2;
+      break;
+    case "astra_rush_trishul_bundle":
+      grantSkin(meta, "shiva");
+      meta.coins += 2500;
+      break;
+    case "astra_rush_coins_1500":
+      break;
+  }
+  saveMeta(meta);
+  return true;
 }
 
 export function getFireRateMultiplier(meta: MetaProgress): number {

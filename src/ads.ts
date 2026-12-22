@@ -55,14 +55,24 @@ export class RewardedAdService {
   private lastInterstitialRun = 0;
   private lastInterstitialAt = 0;
   private lastRewardedAt = 0;
+  private noAds = false;
 
   get isShowing(): boolean {
     return this.busy;
   }
 
+  /** Remove Ads + PRO: zero interstitials, rewarded placements resolve instantly. */
+  setNoAds(enabled: boolean): void {
+    this.noAds = enabled;
+  }
+
+  get isNoAds(): boolean {
+    return this.noAds;
+  }
+
   /** Warm up consent + SDK at app start (native only). Never throws. */
   init(): Promise<void> {
-    if (!Capacitor.isNativePlatform()) return Promise.resolve();
+    if (!Capacitor.isNativePlatform() || this.noAds) return Promise.resolve();
     return this.ensureNativeInit().catch((err) => {
       console.warn("AdMob init failed:", err);
     });
@@ -89,6 +99,7 @@ export class RewardedAdService {
   }
 
   async showRewardedAd(label: string): Promise<boolean> {
+    if (this.noAds) return true;
     if (this.busy) return false;
     this.busy = true;
     try {
@@ -109,6 +120,7 @@ export class RewardedAdService {
 
   /** Shows a paced interstitial if eligible. Resolves true only if one was shown. */
   async maybeShowInterstitial(): Promise<boolean> {
+    if (this.noAds) return false;
     if (!Capacitor.isNativePlatform() || this.busy) return false;
     const n = this.runsFinished;
     if (n < INTERSTITIAL_EVERY_N_RUNS || n % INTERSTITIAL_EVERY_N_RUNS !== 0) return false;

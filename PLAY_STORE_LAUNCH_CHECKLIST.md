@@ -10,7 +10,14 @@ In your GitHub repo → **Settings → Secrets and variables → Actions**, add:
 
 Then trigger **Actions → Build Signed Release AAB (Google Play)** and upload `app-release.aab` to Play Console.
 
-## 2. Google Play Data Safety Form Answers (AdMob)
+## 2. Google Play Console In-App Products (Create Before Release)
+In Play Console → **Monetize → Products → In-app products**, create these exact 4 One-Time Product IDs:
+1. `astra_rush_no_ads` — **Remove Ads + PRO** (Target India price: ₹149, Non-consumable)
+2. `astra_rush_starter_pack` — **Divine Starter Pack** (Target India price: ₹99, Non-consumable)
+3. `astra_rush_trishul_bundle` — **Shiva Rudra Bundle** (Target India price: ₹199, Non-consumable)
+4. `astra_rush_coins_1500` — **1,500 Gold Coins** (Target India price: ₹79, Consumable — multi-quantity/repeatable)
+
+## 3. Google Play Data Safety Form Answers (AdMob)
 - **Does your app collect or share user data?** → **Yes** (via Google AdMob SDK)
 - **Data types:** Device or other IDs (Advertising ID) + App activity (ad interactions) + Diagnostics (crash/performance)
 - **Purpose:** Advertising or marketing, Analytics

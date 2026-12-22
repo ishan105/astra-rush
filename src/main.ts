@@ -5,12 +5,22 @@ import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { rewardedAds } from "./ads";
 import * as sfx from "./audio";
+import { billing } from "./billing";
 import { AstraRushEngine } from "./engine";
 import { setHapticsMuted } from "./haptics";
 import { Renderer } from "./renderer";
 import { prepareScoreCard, shareScoreCard, type ShareStats } from "./share";
-import { loadMeta, saveMeta, selectSkin, tryPurchaseSkin, tryPurchaseUpgrade, unlockSkin } from "./storage";
-import { BOSS_NAMES, getSkin, type GamePhase, type SkinId, type UpgradeKind } from "./types";
+import {
+  applyProductEntitlement,
+  isProductOwned,
+  loadMeta,
+  saveMeta,
+  selectSkin,
+  tryPurchaseSkin,
+  tryPurchaseUpgrade,
+  unlockSkin,
+} from "./storage";
+import { BOSS_NAMES, getShopProduct, getSkin, type GamePhase, type ProductId, type SkinId, type UpgradeKind } from "./types";
 import { GameUI } from "./ui";
 
 const canvasEl = document.getElementById("game");
@@ -21,6 +31,7 @@ const host: HTMLElement = canvas.parentElement ?? document.body;
 const meta = loadMeta();
 sfx.setMuted(meta.muted);
 setHapticsMuted(meta.muted);
+rewardedAds.setNoAds(meta.noAds);
 void rewardedAds.init();
 
 const engine = new AstraRushEngine(meta);
@@ -155,6 +166,130 @@ function onSkinTap(id: SkinId): void {
   ui.refreshMenu(meta);
 }
 
+// ── In-App Purchases ────────────────────────────────────────
+
+let shopBusy = false;
+
+/** Re-syncs every system that depends on entitlements. */
+function syncEntitlements(): void {
+  rewardedAds.setNoAds(meta.noAds);
+  ui.setPro(meta.noAds);
+  engine.setMeta(meta);
+  if (engine.phase === "menu") ui.refreshMenu(meta);
+  if (ui.isShopOpen) ui.refreshShop(meta, billing.getPrices());
+}
+
+function grantProduct(id: ProductId): boolean {
+  const granted = applyProductEntitlement(meta, id);
+  syncEntitlements();
+  return granted;
+}
+
+function successMessage(id: ProductId): string {
+  switch (id) {
+    case "astra_rush_no_ads":
+      return "👑 PRO unlocked! Ads removed forever.";
+    case "astra_rush_starter_pack":
+      return "🔱 Hanuman & Arjuna unlocked • +1,000 🪙 • +2 Sena!";
+    case "astra_rush_trishul_bundle":
+      return "🌙 Shiva Rudra unlocked • +2,500 🪙!";
+    case "astra_rush_coins_1500":
+      return "🪙 +1,500 Gold Coins added!";
+  }
+}
+
+/** Late grants from the store (pending → approved, recovered consumables). */
+billing.setEntitlementHandler((id) => {
+  if (grantProduct(id)) {
+    sfx.playUpgrade();
+    if (ui.isShopOpen) ui.setShopStatus(successMessage(id), "ok");
+  }
+});
+
+function setShopBusy(busy: boolean): void {
+  shopBusy = busy;
+  ui.setShopBusy(busy, meta, billing.getPrices());
+}
+
+function openShop(): void {
+  if (adBusy || engine.phase !== "menu") return;
+  sfx.unlockAudio();
+  ui.showShop(meta, billing.getPrices());
+  void billing.fetchLocalizedPrices().then((prices) => {
+    if (ui.isShopOpen) ui.refreshShop(meta, prices);
+  });
+}
+
+function closeShop(): void {
+  if (shopBusy) return;
+  ui.hideShop();
+  if (engine.phase === "menu") ui.refreshMenu(meta);
+}
+
+async function buyProduct(id: ProductId): Promise<void> {
+  if (shopBusy) return;
+  const product = getShopProduct(id);
+  if (!product.consumable && isProductOwned(meta, id)) {
+    ui.setShopStatus("Already owned ✓", "info");
+    return;
+  }
+  sfx.unlockAudio();
+  setShopBusy(true);
+  ui.setShopStatus(billing.isNative ? "Connecting to Google Play…" : "Opening checkout…", "info");
+  try {
+    const result = await billing.purchase(id);
+    switch (result) {
+      case "purchased":
+        grantProduct(id);
+        sfx.playCoin();
+        sfx.playUpgrade();
+        ui.setShopStatus(successMessage(id), "ok");
+        break;
+      case "cancelled":
+        ui.setShopStatus("Purchase cancelled.", "info");
+        break;
+      case "pending":
+        ui.setShopStatus("⏳ Payment pending — your reward unlocks automatically once confirmed.", "warn");
+        break;
+      case "failed":
+        ui.setShopStatus("⚠ Purchase failed. Please try again.", "error");
+        sfx.playGateBad();
+        break;
+    }
+  } finally {
+    setShopBusy(false);
+  }
+}
+
+async function restoreAll(silent: boolean): Promise<void> {
+  if (!silent) {
+    if (shopBusy) return;
+    setShopBusy(true);
+    ui.setShopStatus("Restoring purchases…", "info");
+  }
+  try {
+    const owned = await billing.restorePurchases();
+    let restored = 0;
+    for (const id of owned) if (applyProductEntitlement(meta, id)) restored++;
+    syncEntitlements();
+    if (!silent) {
+      ui.setShopStatus(
+        restored > 0
+          ? `✓ Restored ${restored} purchase${restored === 1 ? "" : "s"}!`
+          : owned.length > 0
+            ? "✓ All purchases already active."
+            : "No previous purchases found.",
+        restored > 0 || owned.length > 0 ? "ok" : "info",
+      );
+      if (restored > 0) sfx.playUpgrade();
+    }
+  } catch {
+    if (!silent) ui.setShopStatus("⚠ Couldn't reach the store. Check your connection.", "error");
+  } finally {
+    if (!silent) setShopBusy(false);
+  }
+}
+
 function onVictory(): void {
   const cleared = engine.stage;
   const bossName = bossNameFor(cleared);
@@ -247,9 +382,30 @@ const ui = new GameUI(host, canvas, {
       if (ok && engine.phase === "playing" && !engine.overdriveUsed) engine.activateOverdrive(8);
     });
   },
+  onOpenShop: () => {
+    openShop();
+  },
+  onCloseShop: () => {
+    closeShop();
+  },
+  onBuy: (id: ProductId) => {
+    void buyProduct(id);
+  },
+  onRestore: () => {
+    void restoreAll(false);
+  },
 });
 ui.setMuted(meta.muted);
+ui.setPro(meta.noAds);
 ui.showMenu(meta);
+
+// Keep entitlements in sync with Google Play on every native launch (silent).
+if (billing.isNative) {
+  void billing
+    .init()
+    .then(() => restoreAll(true))
+    .then(() => billing.fetchLocalizedPrices());
+}
 
 // ── Input: drag anywhere + keyboard ─────────────────────────
 
@@ -293,6 +449,10 @@ window.addEventListener("keydown", (ev) => {
   sfx.unlockAudio();
   if (["ArrowLeft", "ArrowRight", "Space"].includes(ev.code)) ev.preventDefault();
   keys.add(ev.code);
+  if (ui.isShopOpen) {
+    if (ev.code === "Escape") closeShop();
+    return;
+  }
   if ((ev.code === "Enter" || ev.code === "Space") && engine.phase === "menu" && !adBusy) void startRun(false);
 });
 window.addEventListener("keyup", (ev) => {
@@ -317,6 +477,10 @@ void App.addListener("appStateChange", ({ isActive }) => {
 if (Capacitor.isNativePlatform()) {
   void App.addListener("backButton", () => {
     if (adBusy || rewardedAds.isShowing) return;
+    if (ui.isShopOpen) {
+      closeShop();
+      return;
+    }
     if (engine.phase === "playing") {
       releaseInput();
       goToMenu();
