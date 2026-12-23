@@ -4,6 +4,7 @@
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { Share } from "@capacitor/share";
+import { BUILD_TARGET, isPortalBuild } from "./target";
 
 export interface ShareStats {
   stage: number;
@@ -13,6 +14,8 @@ export interface ShareStats {
   skinName: string;
   skinColor: string;
   victory: boolean;
+  /** Boss HP % remaining at defeat (undefined when no boss was on the field). */
+  bossHpPct?: number;
 }
 
 export type ShareResult = "shared" | "downloaded";
@@ -22,6 +25,31 @@ const H = 1920;
 const TAU = Math.PI * 2;
 const FONT = `system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
 const FILE_NAME = "astra-rush-score.png";
+const PLAY_URL = "https://ishan-2006.itch.io/astra-rush";
+const HANDLE_LINE = "@dharmaverse.astra • #AstraRush";
+const NEAR_MISS_PCT = 15;
+
+/** Portals (CrazyGames / Poki) forbid external links — never leak the itch.io URL there. */
+function allowExternalLink(): boolean {
+  return !isPortalBuild();
+}
+
+function isAndroidBuild(): boolean {
+  return BUILD_TARGET === "android" || Capacitor.isNativePlatform();
+}
+
+function isNearMiss(stats: ShareStats): stats is ShareStats & { bossHpPct: number } {
+  return !stats.victory && stats.bossHpPct !== undefined && stats.bossHpPct <= NEAR_MISS_PCT;
+}
+
+function shareText(stats: ShareStats): string {
+  const base = isNearMiss(stats)
+    ? `SO CLOSE! ${stats.bossName} had only ${stats.bossHpPct}% HP left in Astra Rush 😤 Finish him for me!`
+    : stats.victory
+      ? `I cleared Stage ${stats.stage} and slew ${stats.bossName} with a ${stats.peakSena}-strong Dharma Sena! Can you beat my Sena? ⚔ #AstraRush`
+      : `My Dharma Sena peaked at ${stats.peakSena} on Stage ${stats.stage}. Can you beat my Sena? ⚔ #AstraRush`;
+  return allowExternalLink() ? `${base}\nPlay free: ${PLAY_URL}` : base;
+}
 
 // Cache the last rendered card so the click handler can call navigator.share()
 // without a long async gap (keeps the browser's user-activation window intact).
@@ -36,18 +64,18 @@ export function prepareScoreCard(stats: ShareStats): void {
 export async function shareScoreCard(stats: ShareStats): Promise<ShareResult> {
   const blob = await getCardBlob(stats);
   const title = "ASTRA RUSH";
-  const text = stats.victory
-    ? `I cleared Stage ${stats.stage} and slew ${stats.bossName} with a ${stats.peakSena}-strong Dharma Sena! Can you beat my Sena? ⚔ #AstraRush`
-    : `My Dharma Sena peaked at ${stats.peakSena} on Stage ${stats.stage}. Can you beat my Sena? ⚔ #AstraRush`;
+  const text = shareText(stats);
+  const url = allowExternalLink() ? PLAY_URL : undefined;
 
   if (Capacitor.isNativePlatform()) {
-    await shareNative(blob, title, text);
+    await shareNative(blob, title, text, url);
     return "shared";
   }
 
   if (typeof File === "function" && typeof navigator.share === "function") {
     const file = new File([blob], FILE_NAME, { type: "image/png" });
     const data: ShareData = { files: [file], title, text };
+    if (url) data.url = url;
     const canShare = typeof navigator.canShare === "function" ? navigator.canShare(data) : false;
     if (canShare) {
       try {
@@ -81,11 +109,15 @@ function getCardBlob(stats: ShareStats): Promise<Blob> {
   return p;
 }
 
-async function shareNative(blob: Blob, title: string, text: string): Promise<void> {
+async function shareNative(blob: Blob, title: string, text: string, url: string | undefined): Promise<void> {
   const data = await blobToBase64(blob);
   const { uri } = await Filesystem.writeFile({ path: FILE_NAME, data, directory: Directory.Cache });
   try {
-    await Share.share({ title, text, files: [uri], dialogTitle: "Share your ASTRA RUSH card" });
+    await Share.share(
+      url
+        ? { title, text, url, files: [uri], dialogTitle: "Share your ASTRA RUSH card" }
+        : { title, text, files: [uri], dialogTitle: "Share your ASTRA RUSH card" },
+    );
   } catch (err) {
     // Map a user-dismissed share sheet to AbortError so the UI resets quietly.
     const msg = err instanceof Error ? err.message : String(err);
@@ -134,10 +166,17 @@ function renderCard(stats: ShareStats): Promise<Blob> {
   drawBackground(c, stats.victory);
   drawMandala(c, W / 2, 640, 360, stats.victory);
   drawTitle(c);
-  drawStamp(c, stats.victory);
+  const nearMiss = isNearMiss(stats);
+  drawStamp(c, stats.victory, nearMiss);
 
-  const bossLine = stats.victory ? `⚔ ${stats.bossName.toUpperCase()} SLAIN ⚔` : `FELL BEFORE ${stats.bossName.toUpperCase()}`;
-  text(c, bossLine, W / 2, 1010, 54, stats.victory ? "#ffe9a8" : "#ffb3c0", "rgba(20,0,10,0.9)");
+  const boss = stats.bossName.toUpperCase();
+  const bossLine = stats.victory
+    ? `⚔ ${boss} SLAIN ⚔`
+    : nearMiss
+      ? `${boss} HAD ${stats.bossHpPct}% HP LEFT 😤`
+      : `FELL BEFORE ${boss}`;
+  const bossFill = stats.victory ? "#ffe9a8" : nearMiss ? "#ffc861" : "#ffb3c0";
+  text(c, bossLine, W / 2, 1010, fitSize(c, bossLine, 54, W - 140), bossFill, "rgba(20,0,10,0.9)");
 
   // 2×2 stat grid
   const cw = 470;
@@ -151,8 +190,9 @@ function renderCard(stats: ShareStats): Promise<Blob> {
   statCard(c, x0, y0 + ch + gy, cw, ch, "🔥", "MAX COMBO", `×${stats.maxCombo}`, "#ff9a2a");
   statCard(c, x0 + cw + gx, y0 + ch + gy, cw, ch, "🎭", "HERO SKIN", stats.skinName.toUpperCase(), stats.skinColor);
 
-  drawCta(c, 1690);
-  text(c, "#AstraRush  •  DHARMA SENA • RAM SETU", W / 2, 1790, 30, "rgba(255,230,170,0.75)", "rgba(0,0,0,0.6)");
+  drawCta(c, 1690, nearMiss ? "FINISH HIM FOR ME! ⚔" : "CAN YOU BEAT MY SENA? ⚔");
+  const footer = allowExternalLink() ? HANDLE_LINE : "#AstraRush  •  DHARMA SENA • RAM SETU";
+  text(c, footer, W / 2, 1790, 30, "rgba(255,230,170,0.8)", "rgba(0,0,0,0.6)");
   drawWatermark(c, 1840);
 
   return new Promise<Blob>((resolve, reject) => {
@@ -289,20 +329,21 @@ function drawTitle(c: CanvasRenderingContext2D): void {
   text(c, "DHARMA SENA  •  RAM SETU", W / 2, 320, 40, "#ffcf7a", "rgba(0,0,0,0.8)");
 }
 
-function drawStamp(c: CanvasRenderingContext2D, victory: boolean): void {
-  const label = victory ? "VICTORY" : "DEFEAT";
-  const col = victory ? "#ffe066" : "#ff4d6d";
-  const glow = victory ? "rgba(255,200,60,0.95)" : "rgba(255,40,80,0.9)";
+function drawStamp(c: CanvasRenderingContext2D, victory: boolean, nearMiss: boolean): void {
+  const label = victory ? "VICTORY" : nearMiss ? "SO CLOSE!" : "DEFEAT";
+  const col = victory ? "#ffe066" : nearMiss ? "#ffb020" : "#ff4d6d";
+  const glow = victory ? "rgba(255,200,60,0.95)" : nearMiss ? "rgba(255,110,20,0.95)" : "rgba(255,40,80,0.9)";
   c.save();
   c.translate(W / 2, 640);
   c.rotate(-0.12);
-  c.font = `900 170px ${FONT}`;
+  const fs = fitSize(c, label, 170, W - 280);
+  c.font = `900 ${fs}px ${FONT}`;
   c.textAlign = "center";
   c.textBaseline = "middle";
   const tw = c.measureText(label).width;
   const bw = tw + 110;
   const bh = 240;
-  c.fillStyle = victory ? "rgba(40,16,0,0.78)" : "rgba(40,0,12,0.8)";
+  c.fillStyle = victory ? "rgba(40,16,0,0.78)" : nearMiss ? "rgba(48,14,0,0.82)" : "rgba(40,0,12,0.8)";
   roundRect(c, -bw / 2, -bh / 2, bw, bh, 34);
   c.fill();
   c.shadowColor = glow;
@@ -374,8 +415,7 @@ function statCard(
   text(c, value, x + w / 2, y + h * 0.62, fs, accent, "rgba(10,0,20,0.9)");
 }
 
-function drawCta(c: CanvasRenderingContext2D, y: number): void {
-  const label = "CAN YOU BEAT MY SENA? ⚔";
+function drawCta(c: CanvasRenderingContext2D, y: number, label: string): void {
   c.save();
   c.font = `900 60px ${FONT}`;
   const tw = c.measureText(label).width;
@@ -402,7 +442,11 @@ function drawCta(c: CanvasRenderingContext2D, y: number): void {
 }
 
 function drawWatermark(c: CanvasRenderingContext2D, y: number): void {
-  const label = Capacitor.isNativePlatform() ? "ASTRA RUSH · GOOGLE PLAY" : "ASTRA RUSH · PLAY FREE";
+  const label = !allowExternalLink()
+    ? "ASTRA RUSH · PLAY FREE"
+    : isAndroidBuild()
+      ? "ASTRA RUSH · GOOGLE PLAY"
+      : "ishan-2006.itch.io/astra-rush";
   const ph = 50;
   const icon = 18; // play-triangle size
   const gap = 14;
@@ -445,6 +489,19 @@ function text(c: CanvasRenderingContext2D, s: string, x: number, y: number, size
   c.fillStyle = fill;
   c.fillText(s, x, y);
   c.restore();
+}
+
+/** Largest font size (≤ base, ≥ 28) at which `s` fits within `maxW`. Restores c.font. */
+function fitSize(c: CanvasRenderingContext2D, s: string, base: number, maxW: number): number {
+  const prev = c.font;
+  let fs = base;
+  c.font = `900 ${fs}px ${FONT}`;
+  while (fs > 28 && c.measureText(s).width > maxW) {
+    fs -= 4;
+    c.font = `900 ${fs}px ${FONT}`;
+  }
+  c.font = prev;
+  return fs;
 }
 
 function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {

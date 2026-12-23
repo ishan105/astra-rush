@@ -123,6 +123,8 @@ const CSS = `
   background:linear-gradient(90deg,#feda75,#fa7e1e 25%,#d62976 55%,#962fbf 80%,#4f5bd5);border:2px solid #ffe3f3!important;box-shadow:0 5px 0 #4a0a3a,0 0 18px rgba(214,41,118,.5)}
 .ar-share:active{transform:translateY(3px);box-shadow:0 2px 0 #4a0a3a}
 .ar-share:disabled{opacity:.6}
+.ar-share.r-share-hot{font-size:15px;padding:13px 22px;border-color:#fff3b0!important;animation:arShareHot 1.1s ease-in-out infinite alternate}
+.ar-share.r-share-hot:disabled{animation:none}
 .ar-hook{display:none;max-width:min(86vw,340px);padding:8px 14px;border-radius:14px;font-size:15px;font-weight:900;line-height:1.25;color:#fff1c2;
   background:linear-gradient(90deg,rgba(255,77,109,.28),rgba(255,154,26,.28));border:1.5px solid rgba(255,170,60,.75);
   text-shadow:0 2px 0 #3a0010;box-shadow:0 0 18px rgba(255,90,60,.35);animation:arPulse .6s ease-in-out infinite alternate}
@@ -187,6 +189,7 @@ const CSS = `
 @keyframes arMisPop{from{transform:scale(.6);opacity:0}to{transform:scale(1);opacity:1}}
 @keyframes arGleam{0%,55%{left:-60%}100%{left:130%}}
 @keyframes arPulse{from{transform:scale(1)}to{transform:scale(1.05)}}
+@keyframes arShareHot{from{transform:scale(1);box-shadow:0 5px 0 #4a0a3a,0 0 14px rgba(255,200,60,.55)}to{transform:scale(1.04);box-shadow:0 5px 0 #4a0a3a,0 0 26px rgba(255,40,80,.85),0 0 8px rgba(255,214,90,.9)}}
 @keyframes arWiggle{0%,100%{transform:rotate(0) scale(1)}10%{transform:rotate(-6deg) scale(1.06)}20%{transform:rotate(6deg) scale(1.06)}30%{transform:rotate(0) scale(1)}}
 @keyframes arFade{from{opacity:0}to{opacity:1}}
 @keyframes arFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
@@ -262,6 +265,8 @@ export class GameUI {
   private readonly defeatSub: HTMLDivElement;
   private readonly defeatHook: HTMLDivElement;
   private readonly reviveBtn: HTMLButtonElement;
+  private readonly defeatRetry: HTMLButtonElement;
+  private readonly defeatShare: HTMLButtonElement;
 
   private readonly proChip: HTMLDivElement;
   private readonly menuPro: HTMLDivElement;
@@ -453,11 +458,21 @@ export class GameUI {
     this.defeatHook = el("div", "ar-hook");
     this.reviveBtn = el("button", "ar-ad purple", LABELS.revive.ad);
     this.reviveBtn.addEventListener("click", () => h.onRevive());
-    const retry = el("button", "ar-big", "↻ RETRY");
-    retry.addEventListener("click", () => h.onRetry());
+    this.defeatRetry = el("button", "ar-big", "↻ RETRY");
+    this.defeatRetry.addEventListener("click", () => h.onRetry());
+    this.defeatShare = makeShare(false);
     const toMenu = el("button", "ar-link", "Upgrades & Menu");
     toMenu.addEventListener("click", () => h.onMenu());
-    this.defeat.append(dTitle, this.defeatSub, this.defeatHook, this.defeatMissions, this.reviveBtn, retry, makeShare(false), toMenu);
+    this.defeat.append(
+      dTitle,
+      this.defeatSub,
+      this.defeatHook,
+      this.defeatMissions,
+      this.reviveBtn,
+      this.defeatRetry,
+      this.defeatShare,
+      toMenu,
+    );
 
     this.root.append(this.hud, this.overdriveBtn, this.menu, this.victory, this.defeat, this.shop);
     host.appendChild(this.root);
@@ -697,6 +712,11 @@ export class GameUI {
     }
     this.reviveBtn.style.display = canRevive ? "" : "none";
     this.reviveBtn.disabled = false;
+    // Near-miss: pulse the share button and lift it above RETRY so players vent/share first.
+    const nearMiss = !!bossStatus && bossStatus.hpPct <= 15;
+    this.defeatShare.classList.toggle("r-share-hot", nearMiss);
+    if (nearMiss) this.defeat.insertBefore(this.defeatShare, this.defeatRetry);
+    else this.defeatRetry.after(this.defeatShare);
     this.setShareState("idle");
     this.defeat.classList.add("show");
   }

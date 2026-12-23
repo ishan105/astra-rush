@@ -7,7 +7,7 @@ import { rewardedAds } from "./ads";
 import * as sfx from "./audio";
 import { billing } from "./billing";
 import { cgGameplayStart, cgGameplayStop, cgHappytime, isCrazyGamesHosted } from "./crazygames";
-import { AstraRushEngine } from "./engine";
+import { AstraRushEngine, type BossStatus } from "./engine";
 import { setHapticsMuted } from "./haptics";
 import { pokiGameplayStart, pokiGameplayStop } from "./poki";
 import { Renderer } from "./renderer";
@@ -76,6 +76,8 @@ let victoryBase = 0;
 let victoryTripled = false;
 let lastPhase: GamePhase = engine.phase;
 let shareBusy = false;
+/** Boss still standing at the last defeat (drives the near-miss share card). */
+let defeatBoss: BossStatus | null = null;
 /** true from victory/defeat until the player leaves the result screen */
 let runEndPending = false;
 let appPaused = false;
@@ -158,15 +160,18 @@ function bossNameFor(stage: number): string {
 
 function shareStats(victory: boolean): ShareStats {
   const skin = getSkin(meta.selectedSkin);
-  return {
+  const boss = victory ? null : defeatBoss;
+  const stats: ShareStats = {
     stage: engine.stage,
-    bossName: bossNameFor(engine.stage),
+    bossName: boss?.name ?? bossNameFor(engine.stage),
     peakSena: Math.round(engine.peakSena),
     maxCombo: engine.maxCombo,
     skinName: skin.name,
     skinColor: skin.primaryColor,
     victory,
   };
+  if (boss) stats.bossHpPct = boss.hpPct;
+  return stats;
 }
 
 async function shareCard(victory: boolean): Promise<void> {
@@ -356,7 +361,8 @@ function onDefeat(): void {
   gameplayStop();
   bankRunCoins();
   runEndPending = true;
-  ui.showDefeat(engine.stage, engine.progress, !engine.reviveUsed, engine.getActiveBossStatus());
+  defeatBoss = engine.getActiveBossStatus();
+  ui.showDefeat(engine.stage, engine.progress, !engine.reviveUsed, defeatBoss);
   ui.showRunMissions(meta, engine.completedMissions);
   prepareScoreCard(shareStats(false));
 }
